@@ -390,8 +390,8 @@ export function SettingsPage() {
             }
           />
           <Typography variant="body2" color="text.secondary">
-            When on, the published state is loaded on this device without asking first. When off, Q-Mail asks
-            once per sign-in.
+            On by default: the published state is loaded on this device without asking first. When off, Q-Mail
+            asks once per sign-in.
           </Typography>
         </Section>
 
