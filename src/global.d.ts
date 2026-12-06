@@ -68,4 +68,5 @@ declare global {
 }
 
 // Polyfill for browser environments that lack the `global` binding
+// eslint-disable-next-line no-var -- a global declaration has to be `var`
 declare var global: typeof globalThis;
