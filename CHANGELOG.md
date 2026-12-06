@@ -2,6 +2,11 @@
 
 Newest first. The in-app copy lives in `src/pages/Mail/ChangelogPage.tsx` (Settings → About → What's new).
 
+## 4.0.3 - December 6, 2026
+
+**Changes**
+- Settings → Sync → "Always fetch and apply published mail state" is now on by default, so your published read marks, archive and settings load on every device without a question first. If you switched it off, it stays off.
+
 ## 4.0.0 - October 12, 2026
 
 Q-Mail 4.0 is the redesign Simon James built and published as **Q-Mail+** (1.0.0 on October 5, 2026, then 1.0.1 and 1.0.2 after testing with the community) in [SJQortal/Q-Apps-Plus](https://github.com/SJQortal/Q-Apps-Plus), merged back into Q-Mail. Every change is its own commit in this history; the audit, data contract and test records are in [docs/apps/Q-Mail+.md](https://github.com/SJQortal/Q-Apps-Plus/blob/main/docs/apps/Q-Mail%2B.md).
