@@ -9,39 +9,26 @@
  * lays out as one line of columns (`inlineFrom`, a container query) puts it
  * back on one line.
  *
- * The detail, the full timestamp and how long ago, shows on hover. On a
- * touch screen (no hover: phones, GO) a tap on the date shows it for a few
- * seconds instead of opening the row; a tap anywhere else in the row still
- * opens it. Keyboard and screen-reader users get the date in the row's own
- * label (spokenMailDate), so the date itself is not a separate stop.
+ * The detail, the full timestamp and how long ago, is the date's `title`:
+ * the browser shows it on hover and hides it when the pointer leaves, so it
+ * can't be left open, and a long list mounts nothing for it. A tap with a
+ * finger or a pen shows how long ago and the time with seconds in place of
+ * the date for a few seconds, instead of opening the row; nothing floats over
+ * the list. A tap anywhere else in the row still opens it, and a mouse click
+ * on the date opens the row too. Which it was is read from the press itself
+ * (the pointer type), not from the device, so a touch laptop or a phone that
+ * reports hover gets the right one. Keyboard and screen-reader users get the
+ * date in the row's own label (spokenMailDate), so the date itself is not a
+ * separate stop.
  */
 import { useEffect, useRef, useState } from "react";
 import type React from "react";
-import { Tooltip, Typography, type SxProps, type Theme } from "@mui/material";
-import { mailDateDetail, readerMailDateParts } from "./readerTime";
+import { Typography, type SxProps, type Theme } from "@mui/material";
+import { exactMailTime, mailDateAge, mailDateDetail, readerMailDateParts } from "./readerTime";
 import { mailDateTime } from "./MessageDate";
 
 /** How long a tapped date keeps its detail open. */
 export const TAP_DETAIL_MS = 4000;
-
-// One query object for every date in every list (a matchMedia per row and
-// render cost a 300-row list noticeably).
-let hoverNoneQuery: MediaQueryList | null | undefined;
-const hoverNone = (): boolean => {
-  if (hoverNoneQuery === undefined) {
-    hoverNoneQuery =
-      typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(hover: none)") : null;
-  }
-  return Boolean(hoverNoneQuery?.matches);
-};
-
-/** Tests only: read the device's hover capability again. */
-export const resetHoverQuery = (): void => {
-  hoverNoneQuery = undefined;
-};
-
-/** Hover this long before the detail shows (as MUI's enterDelay). */
-const HOVER_DELAY_MS = 300;
 
 export interface MailListDateProps {
   timestamp: number | string | undefined | null;
@@ -80,89 +67,77 @@ export function MailListDate({
   inlineFrom,
   sx,
 }: MailListDateProps) {
-  const [open, setOpen] = useState(false);
-  // The Tooltip mounts on the first hover or tap only: one per row up front
-  // cost most of a long list's render time.
-  const [armed, setArmed] = useState(false);
+  // How long ago, worked out when the date was tapped ("" when not showing).
+  const [age, setAge] = useState("");
   const timer = useRef<number | undefined>(undefined);
+  // Whether the press that ends in the next click was a finger or a pen.
+  const tapPress = useRef(false);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const parts = readerMailDateParts(timestamp);
   const dateTime = mailDateTime(timestamp);
   if (!parts || !dateTime) return null;
 
-  // On touch screens the tap is the date's own: it neither opens the row nor
-  // starts the row's ripple. With a mouse the click goes on to the row.
-  const onTap = (event: React.MouseEvent) => {
-    if (!hoverNone()) return;
+  const onPointerDown = (event: React.PointerEvent) => {
+    tapPress.current = event.pointerType !== "mouse";
+  };
+  // A tap is the date's own: it neither starts the row's ripple or long-press
+  // menu nor opens the row. A mouse press goes on to the row.
+  const keepTapFromRow = (event: React.SyntheticEvent) => {
+    if (tapPress.current) event.stopPropagation();
+  };
+  const onClick = (event: React.MouseEvent) => {
+    if (!tapPress.current) return;
+    tapPress.current = false;
     event.stopPropagation();
     event.preventDefault();
     window.clearTimeout(timer.current);
-    setArmed(true);
-    setOpen(previous => {
-      if (!previous) timer.current = window.setTimeout(() => setOpen(false), TAP_DETAIL_MS);
-      return !previous;
-    });
-  };
-  const keepFromRow = (event: React.SyntheticEvent) => {
-    if (hoverNone()) event.stopPropagation();
-  };
-  const onMouseEnter = () => {
-    if (hoverNone()) return;
-    setArmed(true);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setOpen(true), HOVER_DELAY_MS);
-  };
-  const onMouseLeave = () => {
-    if (hoverNone()) return;
-    window.clearTimeout(timer.current);
-    setOpen(false);
+    if (age) {
+      setAge("");
+      return;
+    }
+    setAge(mailDateAge(timestamp, Date.now(), true) || exactMailTime(timestamp));
+    timer.current = window.setTimeout(() => setAge(""), TAP_DETAIL_MS);
   };
 
-  const time = (
-      <Typography
-        component="time"
-        dateTime={dateTime}
-        data-list-date=""
-        onClick={onTap}
-        onMouseDown={keepFromRow}
-        onTouchStart={keepFromRow}
-        onMouseEnter={onMouseEnter}
-        onMouseLeave={onMouseLeave}
-        sx={[
-          {
-            flexShrink: 0,
-            fontSize: "0.875rem",
-            lineHeight: 1.3,
-            whiteSpace: "nowrap",
-            fontWeight: emphasis ? 600 : 400,
-            color: emphasis ? "primary.main" : "text.secondary",
-          },
-          stacked ? STACKED : INLINE,
-          stacked && inlineFrom ? { [inlineFrom]: INLINE } : {},
-          ...(sx === undefined ? [] : Array.isArray(sx) ? sx : [sx]),
-        ]}
-      >
-        {/* textContent reads "Sun 2 Aug, 08:58" in both forms; the comma only shows on one line. */}
-        <span data-date-day="">
-          {parts.day}
-          <span data-date-sep="">, </span>
-        </span>
-        <span data-date-time="">{parts.time}</span>
-      </Typography>
-  );
-  if (!armed) return time;
+  const day = age || parts.day;
+  const time = age ? exactMailTime(timestamp) : parts.time;
+
   return (
-    <Tooltip
+    <Typography
+      component="time"
+      dateTime={dateTime}
       title={`${detailPrefix}${mailDateDetail(timestamp)}`}
-      open={open}
-      onClose={() => setOpen(false)}
-      describeChild
-      disableFocusListener
-      disableHoverListener
-      disableTouchListener
+      data-list-date=""
+      data-showing-age={age ? "" : undefined}
+      onPointerDown={onPointerDown}
+      onMouseDown={keepTapFromRow}
+      onTouchStart={event => {
+        // Only a finger fires touchstart: the row's long press stays off the date.
+        tapPress.current = true;
+        event.stopPropagation();
+      }}
+      onClick={onClick}
+      sx={[
+        {
+          flexShrink: 0,
+          fontSize: "0.875rem",
+          lineHeight: 1.3,
+          whiteSpace: "nowrap",
+          fontWeight: emphasis ? 600 : 400,
+          color: emphasis ? "primary.main" : "text.secondary",
+        },
+        stacked ? STACKED : INLINE,
+        stacked && inlineFrom ? { [inlineFrom]: INLINE } : {},
+        ...(sx === undefined ? [] : Array.isArray(sx) ? sx : [sx]),
+      ]}
     >
-      {time}
-    </Tooltip>
+      {/* textContent reads "Sun 2 Aug, 08:58" in both forms; the comma only shows on one line. */}
+      <span data-date-day="">
+        {day}
+        <span data-date-sep="">, </span>
+      </span>
+      <span data-date-time="">{time}</span>
+    </Typography>
   );
 }

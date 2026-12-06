@@ -1,8 +1,9 @@
 /**
  * Mail dates. Everywhere a message's date shows (the reader, earlier
  * messages, list rows, sender groups, threads, drafts): the weekday, day,
- * month and time, with the year when it isn't this year. Behind a hover or a
- * tap, the detail: the full timestamp with seconds and how long ago it was.
+ * month and time, with the year when it isn't this year. Behind a hover, the
+ * detail: the full timestamp with seconds and how long ago it was; a tap on a
+ * touch screen shows how long ago in place of the date.
  * Screen readers get the same date with the names spelt out.
  */
 import { calendarDaysBetween, formatDatePattern } from "../../utils/time";
@@ -58,14 +59,22 @@ export function spokenMailDate(timestamp: number | string | undefined | null, no
   return formatDatePattern(then, sameYear ? "dddd D MMMM, HH:mm" : "dddd D MMMM YYYY, HH:mm");
 }
 
-const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+/** The short units of a list date's tapped age ("5 min ago"), which has little room. */
+const SHORT_UNITS: Record<string, string> = { minute: "min", hour: "h", week: "wk", month: "mo", year: "yr" };
 
 /**
  * How long ago, in words: "just now", "5 minutes ago", "3 hours ago" (today),
  * "yesterday", "4 days ago", "2 weeks ago", "3 months ago", "1 year ago".
  * Days count calendar days; "" for a missing stamp or one from the future.
+ * `short` gives "5 min ago", "3 h ago", "2 wk ago", "3 mo ago", "1 yr ago".
  */
-export function mailDateAge(timestamp: number | string | undefined | null, now: number = Date.now()): string {
+export function mailDateAge(
+  timestamp: number | string | undefined | null,
+  now: number = Date.now(),
+  short = false
+): string {
+  const count = (value: number, unit: string) =>
+    short ? `${value} ${SHORT_UNITS[unit]} ago` : `${value} ${unit}${value === 1 ? "" : "s"} ago`;
   const n = stamp(timestamp);
   if (n === null) return "";
   const elapsed = now - n;
@@ -86,6 +95,13 @@ export function mailDateAge(timestamp: number | string | undefined | null, now: 
     (ref.getDate() < then.getDate() ? 1 : 0);
   if (months < 12) return count(Math.max(1, months), "month");
   return count(Math.floor(months / 12), "year");
+}
+
+/** "08:58:20": the time with seconds, local time. */
+export function exactMailTime(timestamp: number | string | undefined | null): string {
+  const n = stamp(timestamp);
+  if (n === null) return "";
+  return formatDatePattern(new Date(n), "HH:mm:ss");
 }
 
 /** The detail behind a date: "Sunday, 2 August 2026, 08:58:20 (2 months ago)". */
