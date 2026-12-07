@@ -9,13 +9,6 @@ type ChangelogEntry = {
 
 const changelogEntries: ChangelogEntry[] = [
   {
-    version: "v4.0.1",
-    date: "December 6, 2026",
-    highlights: [
-      "In a dark Hub, refreshing Q-Mail on any page but the first no longer shows it in its light colours: it keeps Hub's light or dark mode.",
-    ],
-  },
-  {
     version: "v4.0.0",
     date: "October 12, 2026",
     highlights: [
