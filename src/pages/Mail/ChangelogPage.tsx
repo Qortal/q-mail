@@ -9,13 +9,6 @@ type ChangelogEntry = {
 
 const changelogEntries: ChangelogEntry[] = [
   {
-    version: "v4.0.3",
-    date: "December 6, 2026",
-    highlights: [
-      "Your published mail state (read marks, archive and settings) now loads without asking first: Settings → Sync → \"Always fetch and apply published mail state\" is on by default. If you switched it off, it stays off.",
-    ],
-  },
-  {
     version: "v4.0.0",
     date: "October 12, 2026",
     highlights: [
