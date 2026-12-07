@@ -2,12 +2,6 @@
 
 Newest first. The in-app copy lives in `src/pages/Mail/ChangelogPage.tsx` (Settings → About → What's new).
 
-## 4.0.4 - December 6, 2026
-
-**Fixes**
-- A message's date no longer leaves its detail box open. In Hub, moving the mouse quickly across a date in a list could leave the box with the full date open until the date was hovered again; with a mouse, the detail is now the browser's own tooltip, which closes when the pointer leaves.
-- On a phone, a tap on a date in a list no longer opens a box over the list. The date itself shows how long ago and the time with seconds ("3 h ago, 20:02:20") for a few seconds, then goes back; a second tap puts it back at once. In an open message, a tap still shows the full date in place, and press-and-hold no longer opens a box.
-
 ## 4.0.0 - October 12, 2026
 
 Q-Mail 4.0 is the redesign Simon James built and published as **Q-Mail+** (1.0.0 on October 5, 2026, then 1.0.1 and 1.0.2 after testing with the community) in [SJQortal/Q-Apps-Plus](https://github.com/SJQortal/Q-Apps-Plus), merged back into Q-Mail. Every change is its own commit in this history; the audit, data contract and test records are in [docs/apps/Q-Mail+.md](https://github.com/SJQortal/Q-Apps-Plus/blob/main/docs/apps/Q-Mail%2B.md).

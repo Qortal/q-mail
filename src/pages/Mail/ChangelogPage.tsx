@@ -9,13 +9,6 @@ type ChangelogEntry = {
 
 const changelogEntries: ChangelogEntry[] = [
   {
-    version: "v4.0.4",
-    date: "December 6, 2026",
-    highlights: [
-      "Dates no longer leave a box with the full date open. With a mouse, the detail is the browser's own tooltip; on a phone, a tap on a date in a list shows how long ago and the seconds in place of the date for a few seconds.",
-    ],
-  },
-  {
     version: "v4.0.0",
     date: "October 12, 2026",
     highlights: [
