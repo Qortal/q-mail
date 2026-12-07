@@ -2,11 +2,6 @@
 
 Newest first. The in-app copy lives in `src/pages/Mail/ChangelogPage.tsx` (Settings → About → What's new).
 
-## 4.0.2 - December 6, 2026
-
-**Fixes**
-- Publish Q-Mail State no longer gets stuck on "Couldn't read your published Q-Mail state". Before publishing, Q-Mail now starts downloading your published state and waits up to a minute for it, which helps when only a few nodes hold it (for example after publishing through a public node). If it still can't be read, Q-Mail says whether it couldn't be downloaded or couldn't be decrypted, and asks whether to replace it with this device's state or try again later.
-
 ## 4.0.0 - October 12, 2026
 
 Q-Mail 4.0 is the redesign Simon James built and published as **Q-Mail+** (1.0.0 on October 5, 2026, then 1.0.1 and 1.0.2 after testing with the community) in [SJQortal/Q-Apps-Plus](https://github.com/SJQortal/Q-Apps-Plus), merged back into Q-Mail. Every change is its own commit in this history; the audit, data contract and test records are in [docs/apps/Q-Mail+.md](https://github.com/SJQortal/Q-Apps-Plus/blob/main/docs/apps/Q-Mail%2B.md).
