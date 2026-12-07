@@ -9,6 +9,13 @@ type ChangelogEntry = {
 
 const changelogEntries: ChangelogEntry[] = [
   {
+    version: "v4.0.5",
+    date: "December 7, 2026",
+    highlights: [
+      "Your published Q-Mail state no longer fails to load without a word: Q-Mail waits up to a minute for it on sign-in, and if it still can't be read, a banner says so and offers Try again.",
+    ],
+  },
+  {
     version: "v4.0.2",
     date: "December 6, 2026",
     highlights: [

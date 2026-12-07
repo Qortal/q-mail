@@ -2,6 +2,11 @@
 
 Newest first. The in-app copy lives in `src/pages/Mail/ChangelogPage.tsx` (Settings → About → What's new).
 
+## 4.0.5 - December 7, 2026
+
+**Fixes**
+- Your published Q-Mail state no longer fails to load without a word. On sign-in Q-Mail now starts downloading it and waits up to a minute for it, as Publish Q-Mail State does. If it still can't be downloaded or decrypted, a banner says so, says that read marks and archived mail from your other devices aren't shown, and offers Try again.
+
 ## 4.0.2 - December 6, 2026
 
 **Fixes**
