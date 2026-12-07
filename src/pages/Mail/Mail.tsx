@@ -43,7 +43,7 @@ import { ComposeFab } from "../../layout/ComposeFab";
 import { useLandscapeFrame } from "../../utils/hubFrame";
 import { PaneHeader } from "../../layout/PaneHeader";
 import { NameText } from "../../components/common/NameText";
-import { LoadingBanner } from "../../layout/states";
+import { LoadingBanner, NoticeBanner } from "../../layout/states";
 import { useLayoutMode } from "../../layout/useLayoutMode";
 import { useAppViewport } from "../../layout/useAppViewport";
 import { SETTINGS_PATH } from "../Settings/settingsPath";
@@ -77,12 +77,14 @@ import {
   isLocalEntryPublished,
   mergePublishedStateEntries,
   mergeRemoteStateIntoPublishBase,
-  parsePublishedMailStateDocument,
   type ParsedPublishedState,
   type QMailPublishedStateEntry,
 } from "../../utils/mailStateDocument";
 import {
   PublishedStateReadError,
+  decodePublishedStateDocument,
+  fetchPublishedStateDocument,
+  publishedStateLoadFailureMessage,
   readPublishedMailStateFromQdn,
   replacePublishedStateMessage,
 } from "../../utils/publishedMailStateRemote";
@@ -637,6 +639,14 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   // True once this session has read the published state document (or
   // published one): a publish before that must fetch and merge it first.
   const hasReadPublishedStateRef = useRef(false);
+  // Why the published state did not load on sign-in (null: it loaded, the
+  // user said "Not now", or there was none). Shown in a banner, not hidden.
+  const [stateLoadFailure, setStateLoadFailure] = useState<
+    "fetch" | "decrypt" | null
+  >(null);
+  // Bumped by each load and each sign-in or name switch: a load that ends
+  // after a newer one started, or after the name changed, applies nothing.
+  const stateLoadRunRef = useRef(0);
   const markMessagesAsReadRef = useRef<
     ((messages: any[]) => void | Promise<void>) | null
   >(null);
@@ -2276,6 +2286,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         })
       );
       hasReadPublishedStateRef.current = true;
+      // The published state now includes this device's: nothing left to load.
+      setStateLoadFailure(null);
       setPublishedMailStateById(mergedStateEntries);
       setPublishedArchivedById(archivedToPublish);
       setPublishedAppearance({ uiTheme, textSize });
@@ -2334,18 +2346,24 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     };
   }, [registerMailSync]);
 
-  const loadPublishedMailStateFromQdn = useCallback(async () => {
+  const loadPublishedMailStateFromQdn = useCallback(async (retry = false) => {
     if (!user?.name) return;
     const qdnIdentity = user?.address || user?.name || "";
     // Asked once per name per session: "Not now" stays no, "Load state" loads
     // again without asking when this name comes back (publishedStatePlan).
+    // "Try again" after a failed load is the user asking for it: no prompt.
     const decisionKey = `${user.name}:${user.address || ""}`;
-    const plan = publishedStatePlan(
-      publishedStateDecisionsRef.current.get(decisionKey),
-      readAutoApplyQdnState(qdnIdentity)
-    );
+    const plan = retry
+      ? "load"
+      : publishedStatePlan(
+          publishedStateDecisionsRef.current.get(decisionKey),
+          readAutoApplyQdnState(qdnIdentity)
+        );
     if (plan === "skip") return;
     const shouldAutoApplyQdnState = plan === "load";
+    const run = ++stateLoadRunRef.current;
+    const isCurrentRun = () => run === stateLoadRunRef.current;
+    setStateLoadFailure(null);
     setIsLoadingQdnState(true);
     try {
       // Search first (limit 1), fetch only when found: an account with no
@@ -2355,14 +2373,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         {
           autoApply: shouldAutoApplyQdnState,
           search: params => searchResources(params),
-          fetchDocument: () =>
-            qortalRequest({
-              action: "FETCH_QDN_RESOURCE",
-              name: ownerName,
-              service: MAIL_STATE_DOCUMENT_SERVICE,
-              identifier: MAIL_STATE_DOCUMENT_IDENTIFIER,
-              encoding: "base64",
-            }),
+          // Starts the download and waits for peers, as a publish does: a
+          // copy only a few peers hold can take longer than one fetch.
+          fetchDocument: () => fetchPublishedStateDocument(ownerName),
           confirm: showLoadPublishedStateModal,
         },
         publishedStateSearchParams(
@@ -2371,6 +2384,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           MAIL_STATE_DOCUMENT_IDENTIFIER
         )
       );
+      if (!isCurrentRun()) return;
       publishedStateDecisionsRef.current.set(decisionKey, decisionOf(loaded));
       if (loaded.status === "none") {
         // Nothing published yet: a publish has nothing to merge.
@@ -2382,19 +2396,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       const encodedResource = loaded.encoded;
       if (!encodedResource) return;
 
-      let decodedObject: any = null;
-      try {
-        const decryptRequestBody: any = {
-          action: "DECRYPT_DATA",
-          encryptedData: encodedResource,
-        };
-        const decrypted = await qortalRequest(decryptRequestBody);
-        decodedObject = uint8ArrayToObject(base64ToUint8Array(decrypted));
-      } catch {
-        decodedObject = uint8ArrayToObject(base64ToUint8Array(encodedResource));
-      }
-
-      const parsed = parsePublishedMailStateDocument(decodedObject);
+      const parsed = await decodePublishedStateDocument(encodedResource);
+      if (!isCurrentRun()) return;
       hasReadPublishedStateRef.current = true;
       if (!parsed) return;
       const loadedArchived = parsed.archived;
@@ -2437,10 +2440,16 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           alertType: "success",
         })
       );
-    } catch {
-      // Ignore missing resources and permission errors.
+    } catch (error) {
+      // Not silent: without the state, read marks and archived mail from
+      // other devices are missing, and a publish would have to ask before
+      // replacing it. The banner says so and offers Try again.
+      if (!isCurrentRun()) return;
+      setStateLoadFailure(
+        error instanceof PublishedStateReadError ? error.stage : "fetch"
+      );
     } finally {
-      setIsLoadingQdnState(false);
+      if (isCurrentRun()) setIsLoadingQdnState(false);
     }
   }, [
     dispatch,
@@ -2744,6 +2753,10 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
 
   useEffect(() => {
     hasReadPublishedStateRef.current = false;
+    // A load still running for the previous name applies nothing.
+    stateLoadRunRef.current += 1;
+    setIsLoadingQdnState(false);
+    setStateLoadFailure(null);
     setPublishedMailStateById({});
     setPublishedArchivedById({});
     setPublishedAppearance(null);
@@ -2841,6 +2854,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
 
   const isMailBootstrapLoading =
     isLoading || isLoadingCombinedAliasInbox || isLoadingQdnState;
+  const retryPublishedStateLoad = useCallback(() => {
+    void loadPublishedMailStateFromQdn(true);
+  }, [loadPublishedMailStateFromQdn]);
+  const dismissStateLoadFailure = useCallback(
+    () => setStateLoadFailure(null),
+    []
+  );
 
   // Stable callbacks for the (memoised) rail.
   const closeRail = useCallback(() => setRailOpen(false), []);
@@ -3619,6 +3639,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       banner={
         isMailBootstrapLoading ? (
           <LoadingBanner text="Fetching mail and state…" />
+        ) : stateLoadFailure ? (
+          <NoticeBanner
+            text={publishedStateLoadFailureMessage(stateLoadFailure)}
+            actionLabel="Try again"
+            onAction={retryPublishedStateLoad}
+            onDismiss={dismissStateLoadFailure}
+          />
         ) : null
       }
       list={listPane}

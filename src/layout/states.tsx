@@ -3,9 +3,11 @@
  * screen (docs/DESIGN.md → Components and states).
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Box, Button, LinearProgress, Skeleton, Typography } from '@mui/material';
+import { Box, Button, IconButton, LinearProgress, Skeleton, Typography } from '@mui/material';
 import { styled } from '@mui/material/styles';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
+import CloseIcon from '@mui/icons-material/Close';
 
 const Centered = styled('div')(({ theme }) => ({
   width: '100%',
@@ -195,6 +197,58 @@ export function LoadingBanner({ text }: { text: string }) {
         {text}
       </Typography>
       <LinearProgress sx={{ height: 3 }} />
+    </Box>
+  );
+}
+
+interface NoticeBannerProps {
+  text: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  onDismiss?: () => void;
+}
+
+/**
+ * A problem worth knowing about that blocks nothing, e.g. a published state
+ * that did not load: same strip as LoadingBanner, with an optional action
+ * and a close button. On a phone the buttons wrap under the text, which
+ * keeps the text to a few full-width lines.
+ */
+export function NoticeBanner({ text, actionLabel, onAction, onDismiss }: NoticeBannerProps) {
+  return (
+    <Box
+      role="alert"
+      data-notice-banner=""
+      sx={(theme) => ({
+        flexShrink: 0,
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: 1,
+        px: 2,
+        py: 0.5,
+        borderBottom: `1px solid ${theme.palette.divider}`,
+        backgroundColor: theme.palette.background.paper,
+      })}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, flex: '1 1 260px', minWidth: 0, py: 0.75 }}>
+        <WarningAmberOutlinedIcon aria-hidden fontSize="small" sx={{ color: 'warning.main', mt: '1px' }} />
+        <Typography variant="body2" sx={{ minWidth: 0 }}>
+          {text}
+        </Typography>
+      </Box>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, ml: 'auto' }}>
+        {onAction && actionLabel && (
+          <Button size="small" onClick={onAction} sx={{ minHeight: 44 }}>
+            {actionLabel}
+          </Button>
+        )}
+        {onDismiss && (
+          <IconButton aria-label="Dismiss" onClick={onDismiss} sx={{ minWidth: 44, minHeight: 44 }}>
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        )}
+      </Box>
     </Box>
   );
 }

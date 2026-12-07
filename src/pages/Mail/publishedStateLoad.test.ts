@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { PublishedStateReadError } from "../../utils/publishedMailStateRemote";
 import {
   decisionOf,
   loadPublishedStateDocument,
@@ -78,6 +79,14 @@ describe("loadPublishedStateDocument", () => {
     const ask = deps({ search: failing });
     await expect(loadPublishedStateDocument(ask, params)).rejects.toThrow("500");
     expect(ask.fetchDocument).not.toHaveBeenCalled();
+  });
+
+  it("passes a failed download on, so sign-in can say the state did not load", async () => {
+    const failure = new PublishedStateReadError("fetch", "not fetched", "MISSING_DATA");
+    for (const autoApply of [true, false]) {
+      const d = deps({ autoApply, fetchDocument: vi.fn(() => Promise.reject(failure)) });
+      await expect(loadPublishedStateDocument(d, params)).rejects.toBe(failure);
+    }
   });
 });
 
