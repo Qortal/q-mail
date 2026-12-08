@@ -18,7 +18,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { styled, useTheme } from '@mui/material/styles';
+import { styled } from '@mui/material/styles';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import ReplyOutlinedIcon from '@mui/icons-material/ReplyOutlined';
 import InboxOutlinedIcon from '@mui/icons-material/InboxOutlined';
@@ -40,8 +40,7 @@ import { NameText, spokenName } from '../components/common/NameText';
 import { useRowMenu } from '../pages/Mail/useRowMenu';
 import { useFoldTimeout } from '../hooks/useReducedMotion';
 import { UndoSnackbar, type UndoToast } from '../components/common/UndoSnackbar';
-import Logo from '../assets/svgs/Logo.svg';
-import LogoLight from '../assets/svgs/LogoLight.svg';
+import QMailLogo from '../assets/svgs/QMailLogo.svg';
 
 export const INBOX_INSTANCE_PREFIX = 'inbox-instance:';
 export const ALIASES_INSTANCE_PREFIX = 'aliases-instance:';
@@ -315,7 +314,6 @@ function RailView({
   onHideInboxName,
   onShowInboxName,
 }: RailProps) {
-  const theme = useTheme();
   const [nameFilter, setNameFilter] = useState('');
   const [collapsed, toggleCollapsed] = useCollapsedSections();
   // A name's menu under Inbox (right click, long press).
@@ -472,7 +470,7 @@ function RailView({
   return (
     <Root>
       <Brand>
-        <img src={theme.palette.mode === 'light' ? LogoLight : Logo} alt="" style={{ height: 32, width: 'auto' }} />
+        <img src={QMailLogo} alt="" width={40} height={40} style={{ display: 'block', flexShrink: 0 }} />
         <Box sx={{ minWidth: 0, flex: 1 }}>
           <Typography sx={{ fontWeight: 700, lineHeight: 1.1 }}>Q-Mail</Typography>
           <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.875rem' }}>
