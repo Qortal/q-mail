@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { exactMailDate, mailDateAge, mailDateDetail, readerMailDate, readerMailDateParts, spokenMailDate } from './readerTime'
+import { exactMailDate, exactMailTime, mailDateAge, mailDateDetail, readerMailDate, readerMailDateParts, spokenMailDate } from './readerTime'
 
 const at = (y: number, m: number, d: number, h = 0, min = 0, s = 0) => new Date(y, m - 1, d, h, min, s).getTime()
 
@@ -97,5 +97,28 @@ describe('readerMailDateParts', () => {
     expect(readerMailDateParts(at(2026, 8, 2, 8, 58), now)).toEqual({ day: 'Sun 2 Aug', time: '08:58' })
     expect(readerMailDateParts(at(2025, 5, 11, 14, 3), now)).toEqual({ day: 'Sun 11 May 2025', time: '14:03' })
     expect(readerMailDateParts(undefined, now)).toBeNull()
+  })
+})
+
+describe('mailDateAge, short (a tapped list date)', () => {
+  it('uses short units without plurals, and keeps the words that are already short', () => {
+    expect(mailDateAge(now - 20_000, now, true)).toBe('just now')
+    expect(mailDateAge(now - 60_000, now, true)).toBe('1 min ago')
+    expect(mailDateAge(now - 59 * 60_000, now, true)).toBe('59 min ago')
+    expect(mailDateAge(at(2026, 9, 30, 9, 0), now, true)).toBe('6 h ago')
+    expect(mailDateAge(at(2026, 9, 29, 23, 50), now, true)).toBe('yesterday')
+    expect(mailDateAge(at(2026, 9, 26, 12, 0), now, true)).toBe('4 days ago')
+    expect(mailDateAge(at(2026, 9, 9, 12, 0), now, true)).toBe('3 wk ago')
+    expect(mailDateAge(at(2026, 6, 1, 12, 0), now, true)).toBe('3 mo ago')
+    expect(mailDateAge(at(2024, 9, 1, 12, 0), now, true)).toBe('2 yr ago')
+    expect(mailDateAge(now + 3600_000, now, true)).toBe('')
+  })
+})
+
+describe('exactMailTime', () => {
+  it('gives the time with seconds, or nothing for a bad stamp', () => {
+    expect(exactMailTime(at(2026, 8, 2, 8, 58, 20))).toBe('08:58:20')
+    expect(exactMailTime(undefined)).toBe('')
+    expect(exactMailTime(9e15)).toBe('')
   })
 })
