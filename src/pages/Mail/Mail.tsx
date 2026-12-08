@@ -81,7 +81,11 @@ import {
   type ParsedPublishedState,
   type QMailPublishedStateEntry,
 } from "../../utils/mailStateDocument";
-import { readPublishedMailStateFromQdn } from "../../utils/publishedMailStateRemote";
+import {
+  PublishedStateReadError,
+  readPublishedMailStateFromQdn,
+  replacePublishedStateMessage,
+} from "../../utils/publishedMailStateRemote";
 import { applyPublishedFooter, readMailFooter } from "../../utils/mailFooter";
 import { usePolling } from "../../hooks/usePolling";
 import { invalidateSearches, searchResources } from "../../utils/qdnSearch";
@@ -690,6 +694,20 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     title: PUBLISH_STATE_TITLE,
     message: <PublishStateMessage name={user?.name} />,
     confirmLabel: "Publish",
+  });
+  // Why the published state could not be read before a publish (null: it could).
+  const [stateReadFailure, setStateReadFailure] = useState<
+    "fetch" | "decrypt" | null
+  >(null);
+  const {
+    Modal: ReplacePublishedStateModal,
+    showModal: confirmReplacePublishedState,
+  } = useConfirmationModal({
+    title: "Replace your published Q-Mail state?",
+    message: replacePublishedStateMessage(stateReadFailure),
+    confirmLabel: "Replace it",
+    cancelLabel: "Cancel",
+    destructive: true,
   });
   const { Modal: LoadPublishedStateModal, showModal: showLoadPublishedStateModal } =
     useConfirmationModal({
@@ -2177,14 +2195,14 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         let remote: ParsedPublishedState | null = null;
         try {
           remote = await readPublishedMailStateFromQdn(user.name);
-        } catch {
-          dispatch(
-            setNotification({
-              msg: "Couldn't read your published Q-Mail state, so publishing now would overwrite it. Try again when it has loaded.",
-              alertType: "error",
-            })
+        } catch (error) {
+          // Publishing now would replace the published state, losing what
+          // only other devices saved in it: say why, and let the user decide.
+          setStateReadFailure(
+            error instanceof PublishedStateReadError ? error.stage : "fetch"
           );
-          return;
+          const replace = await confirmReplacePublishedState();
+          if (!replace) return;
         }
         base = mergeRemoteStateIntoPublishBase(base, remote);
         if (remote) {
@@ -2277,6 +2295,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   }, [
     aliasReplyLinks,
     archived,
+    confirmReplacePublishedState,
     dispatch,
     localMailStateById,
     ownedNameCandidates,
@@ -3612,6 +3631,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         <>
           <LoadPublishedStateModal />
           <PublishStateConfirmModal />
+          <ReplacePublishedStateModal />
           {shortcutsHelpOpen && (
             <React.Suspense fallback={null}>
               <ShortcutsHelpDialog
