@@ -206,49 +206,56 @@ interface NoticeBannerProps {
   actionLabel?: string;
   onAction?: () => void;
   onDismiss?: () => void;
+  /** The action is running: its button says busyLabel and a progress bar shows. */
+  busy?: boolean;
+  busyLabel?: string;
 }
 
 /**
  * A problem worth knowing about that blocks nothing, e.g. a published state
  * that did not load: same strip as LoadingBanner, with an optional action
  * and a close button. On a phone the buttons wrap under the text, which
- * keeps the text to a few full-width lines.
+ * keeps the text to a few full-width lines. While busy, the action button
+ * stays focusable but does nothing, so keyboard focus isn't lost.
  */
-export function NoticeBanner({ text, actionLabel, onAction, onDismiss }: NoticeBannerProps) {
+export function NoticeBanner({ text, actionLabel, onAction, onDismiss, busy = false, busyLabel }: NoticeBannerProps) {
   return (
     <Box
       role="alert"
+      aria-busy={busy || undefined}
       data-notice-banner=""
       sx={(theme) => ({
         flexShrink: 0,
-        display: 'flex',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        columnGap: 1,
-        px: 2,
-        py: 0.5,
         borderBottom: `1px solid ${theme.palette.divider}`,
         backgroundColor: theme.palette.background.paper,
       })}
     >
-      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, flex: '1 1 260px', minWidth: 0, py: 0.75 }}>
-        <WarningAmberOutlinedIcon aria-hidden fontSize="small" sx={{ color: 'warning.main', mt: '1px' }} />
-        <Typography variant="body2" sx={{ minWidth: 0 }}>
-          {text}
-        </Typography>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 1, px: 2, py: 0.5 }}>
+        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, flex: '1 1 260px', minWidth: 0, py: 0.75 }}>
+          <WarningAmberOutlinedIcon aria-hidden fontSize="small" sx={{ color: 'warning.main', mt: '1px' }} />
+          <Typography variant="body2" sx={{ minWidth: 0 }}>
+            {text}
+          </Typography>
+        </Box>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, ml: 'auto' }}>
+          {onAction && actionLabel && (
+            <Button
+              size="small"
+              aria-disabled={busy || undefined}
+              onClick={busy ? undefined : onAction}
+              sx={{ minHeight: 44, ...(busy && { color: 'text.secondary', cursor: 'default' }) }}
+            >
+              {busy && busyLabel ? busyLabel : actionLabel}
+            </Button>
+          )}
+          {onDismiss && (
+            <IconButton aria-label="Dismiss" onClick={onDismiss} sx={{ minWidth: 44, minHeight: 44 }}>
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          )}
+        </Box>
       </Box>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, ml: 'auto' }}>
-        {onAction && actionLabel && (
-          <Button size="small" onClick={onAction} sx={{ minHeight: 44 }}>
-            {actionLabel}
-          </Button>
-        )}
-        {onDismiss && (
-          <IconButton aria-label="Dismiss" onClick={onDismiss} sx={{ minWidth: 44, minHeight: 44 }}>
-            <CloseIcon fontSize="small" />
-          </IconButton>
-        )}
-      </Box>
+      {busy && <LinearProgress aria-label={busyLabel || actionLabel || 'Working'} sx={{ height: 3 }} />}
     </Box>
   );
 }
