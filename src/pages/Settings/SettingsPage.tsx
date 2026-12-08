@@ -46,7 +46,6 @@ import { registerBackLayer } from '../../layout/backStack';
 export { SETTINGS_PATH };
 export const APP_VERSION: string = packageJson.version;
 const SOURCE_URL = 'https://github.com/Qortal/q-mail';
-const PLUS_URL = 'https://github.com/SJQortal/Q-Apps-Plus';
 /**
  * The rating adapter is local-only (upstream never called Qortal), so a vote
  * here reached nobody. The control stays in the code, hidden, until a real
@@ -396,7 +395,7 @@ export function SettingsPage() {
         </Section>
 
         <Section title="About">
-          <Row label={`Q-Mail ${APP_VERSION}`} hint="Encrypted mail between Qortal names. Version 4 was built as Q-Mail+ by Simon James.">
+          <Row label={`Q-Mail ${APP_VERSION}`} hint="Encrypted mail between Qortal names.">
             <Button variant="outlined" onClick={() => setChangelogOpen(true)}>
               What's new
             </Button>
@@ -413,15 +412,10 @@ export function SettingsPage() {
             </Row>
           )}
           <Typography variant="body2" color="text.secondary">
-            Source:{' '}
+            Source code:{' '}
             <Link href={SOURCE_URL} target="_blank" rel="noreferrer">
-              Qortal/q-mail
+              github.com/Qortal/q-mail
             </Link>
-            . Built as Q-Mail+ in{' '}
-            <Link href={PLUS_URL} target="_blank" rel="noreferrer">
-              SJQortal/Q-Apps-Plus
-            </Link>
-            .
           </Typography>
         </Section>
       </Column>

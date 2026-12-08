@@ -9,6 +9,21 @@ type ChangelogEntry = {
 
 const changelogEntries: ChangelogEntry[] = [
   {
+    version: "v4.0.1",
+    date: "December 8, 2026",
+    highlights: [
+      "Your published mail state (read marks, archived mail and settings) now loads on every device without asking first. You can turn this off in Settings → Sync, and if you already had, it stays off.",
+      "Q-Mail now waits up to a minute for your published state to download from peers, when you sign in and before a publish, instead of giving up after one try.",
+      "If your published state can't be downloaded or decrypted, a bar at the top says so and offers Try again. Before, it failed silently.",
+      "Publishing no longer gets stuck when your published state can't be read. Q-Mail says why, and offers to replace it with this device's state.",
+      "The loading strip only shows while your mail loads, not while the published state downloads in the background.",
+      "Dates no longer leave a detail box open. Hover over a date for the full date, or tap it on a phone to see how long ago it was.",
+      "Q-Mail keeps Hub's dark mode after a refresh.",
+      "The new Q-Mail logo, in the sidebar and the browser tab.",
+      "Settings → About links to Q-Mail's source code on GitHub.",
+    ],
+  },
+  {
     version: "v4.0.0",
     date: "October 12, 2026",
     highlights: [
