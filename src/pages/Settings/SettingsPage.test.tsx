@@ -110,11 +110,12 @@ describe('SettingsPage', () => {
   it('saves the "always fetch and apply" preference under the existing key', () => {
     renderSettings()
     const toggle = screen.getByRole('switch', { name: 'Always fetch and apply published mail state' })
-    expect((toggle as HTMLInputElement).checked).toBe(false)
-    fireEvent.click(toggle)
-    expect(window.localStorage.getItem('qmail_auto_apply_qdn_state_qaddress1')).toBe('true')
+    // On by default.
+    expect((toggle as HTMLInputElement).checked).toBe(true)
     fireEvent.click(toggle)
     expect(window.localStorage.getItem('qmail_auto_apply_qdn_state_qaddress1')).toBe('false')
+    fireEvent.click(toggle)
+    expect(window.localStorage.getItem('qmail_auto_apply_qdn_state_qaddress1')).toBe('true')
   })
 
   it('publishes the mail state only after confirming, through the mail page\'s publish path', async () => {

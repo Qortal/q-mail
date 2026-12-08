@@ -13,16 +13,21 @@ export const getAutoApplyQdnStateStorageKey = (
     : "";
 };
 
+/**
+ * Settings → Sync → "Always fetch and apply published mail state". On by
+ * default: only an account that switched it off (a stored `false`, from
+ * Settings here or the 3.x menu) is asked first.
+ */
 export const readAutoApplyQdnState = (address?: string | null): boolean => {
   const storageKey = getAutoApplyQdnStateStorageKey(address);
   if (!storageKey) return false;
 
   try {
     const rawValue = localStorage.getItem(storageKey);
-    if (rawValue === null) return false;
-    return JSON.parse(rawValue) === true;
+    if (rawValue === null) return true;
+    return JSON.parse(rawValue) !== false;
   } catch {
-    return false;
+    return true;
   }
 };
 
