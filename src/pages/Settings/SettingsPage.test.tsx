@@ -101,6 +101,13 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('dialog', { name: "What's new" })).toBeTruthy()
   })
 
+  it('links About to the source code on GitHub', () => {
+    renderSettings()
+    const link = screen.getByRole('link', { name: 'github.com/Qortal/q-mail' })
+    expect(link.getAttribute('href')).toBe('https://github.com/Qortal/q-mail')
+    expect(screen.queryByRole('link', { name: /Q-Apps-Plus/ })).toBeNull()
+  })
+
   it('does not show the local-only rating control in About', () => {
     renderSettings()
     expect(screen.queryByText('Rate this app')).toBeNull()
