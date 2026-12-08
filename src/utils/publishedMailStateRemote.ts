@@ -1,8 +1,9 @@
 /**
- * Reads the published `qmail_state_v1` document straight from QDN, for a
- * publish on a device that has not loaded it this session (the publish must
- * merge it, not replace it). Same calls as the load path: an exact-name
- * search, FETCH_QDN_RESOURCE, then DECRYPT_DATA with a plaintext fallback.
+ * Reads the published `qmail_state_v1` document from QDN: on sign-in (the
+ * load path), and for a publish on a device that has not loaded it this
+ * session (the publish must merge it, not replace it). An exact-name search,
+ * FETCH_QDN_RESOURCE, then DECRYPT_DATA with a plaintext fallback for old
+ * unencrypted documents.
  *
  * Before the fetch, Core is asked for the resource's status with `build`,
  * which starts the download from peers, and the status is polled until the
@@ -114,33 +115,17 @@ export type ReadPublishedStateOptions = {
 };
 
 /**
- * Resolves to the parsed document, or null when the name has never published
- * one. Throws a PublishedStateReadError when the document exists but could
- * not be read, so the caller can refuse to overwrite it, or ask first.
+ * Starts the download of `name`'s state document, waits for it, and fetches
+ * it (base64). Throws a PublishedStateReadError ("fetch") when it does not
+ * arrive. Call it only when the document is known (or assumed) to exist.
  */
-export const readPublishedMailStateFromQdn = async (
+export const fetchPublishedStateDocument = async (
   name: string,
   {
     downloadWaitMs = REMOTE_STATE_DOWNLOAD_WAIT_MS,
     statusIntervalMs = REMOTE_STATE_STATUS_INTERVAL_MS,
   }: ReadPublishedStateOptions = {}
-): Promise<ParsedPublishedState | null> => {
-  const rows = await searchResources(
-    {
-      mode: "ALL",
-      service: MAIL_STATE_DOCUMENT_SERVICE,
-      identifier: MAIL_STATE_DOCUMENT_IDENTIFIER,
-      name,
-      exactmatchnames: "true",
-      limit: "1",
-      includemetadata: "false",
-      reverse: "true",
-      excludeblocked: "true",
-    },
-    { force: true }
-  );
-  if (!rows.length) return null;
-
+): Promise<string> => {
   const lastStatus = await waitForDocument(name, downloadWaitMs, statusIntervalMs);
   let encodedResource: unknown;
   try {
@@ -164,17 +149,55 @@ export const readPublishedMailStateFromQdn = async (
       lastStatus
     );
   }
+  return encodedResource;
+};
+
+/**
+ * Decrypts and parses a fetched state document (null when it is not a state
+ * document). Throws a PublishedStateReadError ("decrypt") when it cannot be
+ * decrypted or decoded.
+ */
+export const decodePublishedStateDocument = async (
+  encodedResource: string
+): Promise<ParsedPublishedState | null> => {
   let decoded: unknown;
   try {
     decoded = await decodeMailStateResource(encodedResource);
   } catch {
     throw new PublishedStateReadError(
       "decrypt",
-      "The published Q-Mail state could not be decrypted",
-      lastStatus
+      "The published Q-Mail state could not be decrypted"
     );
   }
   return parsePublishedMailStateDocument(decoded);
+};
+
+/**
+ * Resolves to the parsed document, or null when the name has never published
+ * one. Throws a PublishedStateReadError when the document exists but could
+ * not be read, so the caller can refuse to overwrite it, or ask first.
+ */
+export const readPublishedMailStateFromQdn = async (
+  name: string,
+  options: ReadPublishedStateOptions = {}
+): Promise<ParsedPublishedState | null> => {
+  const rows = await searchResources(
+    {
+      mode: "ALL",
+      service: MAIL_STATE_DOCUMENT_SERVICE,
+      identifier: MAIL_STATE_DOCUMENT_IDENTIFIER,
+      name,
+      exactmatchnames: "true",
+      limit: "1",
+      includemetadata: "false",
+      reverse: "true",
+      excludeblocked: "true",
+    },
+    { force: true }
+  );
+  if (!rows.length) return null;
+  const encodedResource = await fetchPublishedStateDocument(name, options);
+  return decodePublishedStateDocument(encodedResource);
 };
 
 /**
@@ -190,3 +213,15 @@ export const replacePublishedStateMessage = (
       : "Your node could not download your published Q-Mail state from QDN. It may still be looking for peers that have it, for example after a publish through a public node.";
   return `${why} Publishing now replaces it with this device's state: read marks, archived mail and settings saved only from another device would be lost. Cancel to try again later, or replace it now.`;
 };
+
+/**
+ * The notice shown when the published state could not be loaded on sign-in,
+ * so the user knows read marks and archived mail from other devices are
+ * missing instead of finding out only when a publish stops.
+ */
+export const publishedStateLoadFailureMessage = (
+  failure: "fetch" | "decrypt"
+): string =>
+  failure === "decrypt"
+    ? "Your published Q-Mail state couldn't be decrypted, so read marks and archived mail from your other devices are missing."
+    : "Your published Q-Mail state couldn't be downloaded yet, so read marks and archived mail from your other devices are missing."
