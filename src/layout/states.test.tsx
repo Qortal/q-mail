@@ -26,4 +26,31 @@ describe('NoticeBanner', () => {
     expect(screen.getByRole('alert').textContent).toBe('Notice')
     expect(screen.queryByRole('button')).toBeNull()
   })
+
+  it('while busy, says so, shows progress and ignores the action', () => {
+    const onAction = vi.fn()
+    render(
+      <NoticeBanner
+        text="Notice"
+        actionLabel="Try again"
+        onAction={onAction}
+        busy
+        busyLabel="Trying…"
+      />
+    )
+    const alert = screen.getByRole('alert')
+    expect(alert.getAttribute('aria-busy')).toBe('true')
+    expect(screen.getByRole('progressbar', { name: 'Trying…' })).toBeTruthy()
+    const button = screen.getByRole('button', { name: 'Trying…' })
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(button)
+    expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it('is not busy by default', () => {
+    render(<NoticeBanner text="Notice" actionLabel="Try again" onAction={() => {}} busyLabel="Trying…" />)
+    expect(screen.getByRole('alert').getAttribute('aria-busy')).toBeNull()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Try again' }).getAttribute('aria-disabled')).toBeNull()
+  })
 })

@@ -2363,7 +2363,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     const shouldAutoApplyQdnState = plan === "load";
     const run = ++stateLoadRunRef.current;
     const isCurrentRun = () => run === stateLoadRunRef.current;
-    setStateLoadFailure(null);
+    // A failure stays on screen until this load ends, so "Try again" shows
+    // its progress in the banner instead of the banner vanishing.
+    let failed = false;
     setIsLoadingQdnState(true);
     try {
       // Search first (limit 1), fetch only when found: an account with no
@@ -2445,11 +2447,15 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       // other devices are missing, and a publish would have to ask before
       // replacing it. The banner says so and offers Try again.
       if (!isCurrentRun()) return;
+      failed = true;
       setStateLoadFailure(
         error instanceof PublishedStateReadError ? error.stage : "fetch"
       );
     } finally {
-      if (isCurrentRun()) setIsLoadingQdnState(false);
+      if (isCurrentRun()) {
+        setIsLoadingQdnState(false);
+        if (!failed) setStateLoadFailure(null);
+      }
     }
   }, [
     dispatch,
@@ -2852,8 +2858,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     return ownedSentNames;
   }, [ownedSentNames, selectedSentInstanceName]);
 
-  const isMailBootstrapLoading =
-    isLoading || isLoadingCombinedAliasInbox || isLoadingQdnState;
+  // Mail only: the published state can take a minute to download, and the
+  // mail is usable meanwhile. A failed state load has its own banner.
+  const isMailBootstrapLoading = isLoading || isLoadingCombinedAliasInbox;
   const retryPublishedStateLoad = useCallback(() => {
     void loadPublishedMailStateFromQdn(true);
   }, [loadPublishedMailStateFromQdn]);
@@ -3638,12 +3645,14 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       fab={<ComposeFab onClick={() => onSelectSidebarItem("compose")} />}
       banner={
         isMailBootstrapLoading ? (
-          <LoadingBanner text="Fetching mail and state…" />
+          <LoadingBanner text="Fetching mail…" />
         ) : stateLoadFailure ? (
           <NoticeBanner
             text={publishedStateLoadFailureMessage(stateLoadFailure)}
             actionLabel="Try again"
             onAction={retryPublishedStateLoad}
+            busy={isLoadingQdnState}
+            busyLabel="Trying…"
             onDismiss={dismissStateLoadFailure}
           />
         ) : null
