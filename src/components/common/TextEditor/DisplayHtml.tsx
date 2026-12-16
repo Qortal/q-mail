@@ -116,7 +116,8 @@ const Body = styled(Box)(({ theme }) => ({
     textDecorationColor: theme.palette.primary.main,
     textUnderlineOffset: "0.15em",
   },
-  // Web, mail and phone links copy themselves (see DisplayHtml); the arrow says they leave Qortal.
+  // Web, mail and phone links copy themselves on a tap or a long-press (see
+  // DisplayHtml); the arrow says they leave Qortal.
   "& a[data-copy-link]": { cursor: "copy" },
   "& a[data-copy-link]::after": {
     // The second value gives the arrow empty alt text, so screen readers skip it.
@@ -225,10 +226,10 @@ export function copyTarget(href: string): { kind: CopyKind; text: string } | nul
  * - qortal:// links stay, with the lower-case scheme, and the app opens them
  *   through Hub on click (utils/qortalLinks.ts); q-apps.js never sees them.
  * - Web, mail and phone links are marked, and DisplayHtml copies them on
- *   click instead: Core's q-apps.js swallows clicks on http(s) links in
- *   every Q-App, Hub has no request that opens a web page (its OPEN_NEW_TAB
- *   takes qortal:// links only), and Hub's frame sandbox (no allow-popups
- *   or allow-top-navigation) blocks mailto: and tel:.
+ *   click or long-press instead: Core's q-apps.js swallows clicks on http(s)
+ *   links in every Q-App, Hub has no request that opens a web page (its
+ *   OPEN_NEW_TAB takes qortal:// links only), and Hub's frame sandbox (no
+ *   allow-popups or allow-top-navigation) blocks mailto: and tel:.
  * - Any other link becomes its text. A relative or same-origin link would
  *   load another page of the node, such as another Q-App, inside this
  *   frame, and Hub would still treat that page as Q-Mail. A link with no
@@ -312,6 +313,35 @@ export function sanitizeMessageHtml(html: string | null | undefined): string {
   return box.innerHTML;
 }
 
+type CopyMessages = { copied: string; failed: (text: string) => string };
+
+const QORTAL_LINK_COPY: CopyMessages = {
+  copied: "Qortal link copied.",
+  failed: (text) => `Copying failed. The link is ${text}`,
+};
+
+/** Copies `text` and says how it went. */
+function copyWithNote(dispatch: ReturnType<typeof useDispatch>, text: string, messages: CopyMessages): void {
+  void copyText(text).then((copied) =>
+    dispatch(
+      setNotification(copied ? { msg: messages.copied, alertType: "success" } : { msg: messages.failed(text), alertType: "error" })
+    )
+  );
+}
+
+const linkAt = (event: MouseEvent<HTMLElement>) =>
+  event.target instanceof Element ? event.target.closest("a[href]") : null;
+
+/** True when the user has selected text in `node`, or a selection reaches into it. */
+function hasSelectionIn(node: Node): boolean {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  for (let i = 0; i < selection.rangeCount; i++) {
+    if (selection.getRangeAt(i).intersectsNode(node)) return true;
+  }
+  return false;
+}
+
 /**
  * The click handler for a message body (HTML or legacy Slate):
  *
@@ -326,7 +356,7 @@ export function useMessageLinkClick(): (event: MouseEvent<HTMLElement>) => void 
   const dispatch = useDispatch();
   return useCallback(
     (event: MouseEvent<HTMLElement>) => {
-      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+      const link = linkAt(event);
       if (!link) return;
       const href = link.getAttribute("href") ?? "";
       if (/^\s*qortal:/i.test(href)) {
@@ -340,14 +370,47 @@ export function useMessageLinkClick(): (event: MouseEvent<HTMLElement>) => void 
       const target = link.hasAttribute("data-copy-link") ? copyTarget(href) : null;
       if (!target) return;
       event.preventDefault();
-      const messages = COPY_TEXT[target.kind];
-      void copyText(target.text).then((copied) =>
-        dispatch(
-          setNotification(
-            copied ? { msg: messages.copied, alertType: "success" } : { msg: messages.failed(target.text), alertType: "error" }
-          )
-        )
-      );
+      copyWithNote(dispatch, target.text, COPY_TEXT[target.kind]);
+    },
+    [dispatch]
+  );
+}
+
+/**
+ * The long-press handler for a message body (the contextmenu event, which a
+ * right-click fires on a computer): a long-press on a link copies it, the way
+ * "Copy link" does in a phone browser. Inside Hub and GO a long-press on a
+ * link did nothing: the frame shows no link menu, and the app's
+ * GlobalContextMenu copies only selected text, which a long-press on a link
+ * doesn't make. A web, mail or phone link copies what a tap copies; a
+ * qortal:// link copies the form Hub's own Copy link writes. When the user
+ * has selected text in the link, the event goes on to GlobalContextMenu,
+ * which copies the selection as before.
+ */
+export function useMessageLinkLongPress(): (event: MouseEvent<HTMLElement>) => void {
+  const dispatch = useDispatch();
+  return useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      const link = linkAt(event);
+      if (!link) return;
+      if (hasSelectionIn(link)) return;
+      const href = link.getAttribute("href") ?? "";
+      const qortal = parseQortalLink(href);
+      let text: string;
+      let messages: CopyMessages;
+      if (qortal) {
+        if (qortal.kind === "invalid") return;
+        text = qortal.link;
+        messages = QORTAL_LINK_COPY;
+      } else {
+        const target = link.hasAttribute("data-copy-link") ? copyTarget(href) : null;
+        if (!target) return;
+        text = target.text;
+        messages = COPY_TEXT[target.kind];
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      copyWithNote(dispatch, text, messages);
     },
     [dispatch]
   );
@@ -356,10 +419,11 @@ export function useMessageLinkClick(): (event: MouseEvent<HTMLElement>) => void 
 export const DisplayHtml = ({ html, textColor }: { html?: string | null; textColor?: string }) => {
   const cleanContent = useMemo(() => sanitizeMessageHtml(html), [html]);
   const onLinkClick = useMessageLinkClick();
+  const onLinkLongPress = useMessageLinkLongPress();
 
   if (!cleanContent) return null;
   return (
-    <Body sx={textColor ? { color: textColor } : undefined} onClick={onLinkClick}>
+    <Body sx={textColor ? { color: textColor } : undefined} onClick={onLinkClick} onContextMenu={onLinkLongPress}>
       <div className="ql-editor-display" dangerouslySetInnerHTML={{ __html: cleanContent }} />
     </Body>
   );

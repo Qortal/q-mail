@@ -311,6 +311,88 @@ describe("DisplayHtml", () => {
     expect(writeText).toHaveBeenCalledWith("https://example.com/news");
   });
 
+  describe("long-press", () => {
+    let menuSaw: boolean;
+    // Stands in for GlobalContextMenu's document listener.
+    const appMenu = () => {
+      menuSaw = true;
+    };
+    beforeEach(() => {
+      menuSaw = false;
+      store.dispatch(removeNotification());
+      document.addEventListener("contextmenu", appMenu);
+    });
+    afterEach(() => {
+      document.removeEventListener("contextmenu", appMenu);
+      window.getSelection()?.removeAllRanges();
+    });
+
+    const longPress = (el: Element) => {
+      const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      return event;
+    };
+
+    it("copies a web link, and the app's text menu never opens", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+      renderBody(html);
+      const event = longPress(screen.getByText("Example"));
+      expect(event.defaultPrevented).toBe(true);
+      expect(menuSaw).toBe(false);
+      expect(writeText).toHaveBeenCalledWith("https://example.com/x");
+      await waitFor(() =>
+        expect(store.getState().notifications.alertTypes.alertSuccess).toBe(
+          "Link copied. Hub can't open web links, so paste it in your browser."
+        )
+      );
+    });
+
+    it("copies a qortal:// link instead of opening it", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+      renderBody(`<p><a href="qortal://APP/Simon James">Simon's app</a></p>`);
+      longPress(screen.getByRole("link"));
+      expect(writeText).toHaveBeenCalledWith("qortal://APP/Simon%20James");
+      await waitFor(() => expect(store.getState().notifications.alertTypes.alertSuccess).toBe("Qortal link copied."));
+      expect(qortalCalls()).toEqual([]);
+    });
+
+    it("shows the link when copying fails", async () => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+        configurable: true,
+      });
+      renderBody("<p>https://example.com/x</p>");
+      longPress(screen.getByRole("link"));
+      await waitFor(() =>
+        expect(store.getState().notifications.alertTypes.alertError).toBe(
+          "Hub can't open web links, and copying failed. The link is https://example.com/x"
+        )
+      );
+    });
+
+    it("leaves text the user selected in a link to the app's text menu", () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+      renderBody(html);
+      const link = screen.getByText("Example");
+      const range = document.createRange();
+      range.selectNodeContents(link);
+      window.getSelection()!.addRange(range);
+      const event = longPress(link);
+      expect(event.defaultPrevented).toBe(false);
+      expect(menuSaw).toBe(true);
+      expect(writeText).not.toHaveBeenCalled();
+    });
+
+    it("leaves a long-press on plain text to the app's text menu", () => {
+      renderBody("<p>Just text</p>");
+      longPress(screen.getByText("Just text"));
+      expect(menuSaw).toBe(true);
+    });
+  });
+
   it("opens a qortal:// app link in a new Hub tab, and q-apps.js never sees the click", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
