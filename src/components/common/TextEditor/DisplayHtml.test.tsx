@@ -186,6 +186,91 @@ describe("sanitizeMessageHtml: links that leave Qortal", () => {
   });
 });
 
+describe("sanitizeMessageHtml: web addresses typed as text", () => {
+  const hrefs = (root: Element) => Array.from(root.querySelectorAll("a")).map((a) => a.getAttribute("href"));
+
+  it("links a typed web address, marked to copy, and leaves the text around it", () => {
+    const text = "Docs at https://example.com/a?b=1&c=2#d then http://example.org now";
+    const root = parse(`<p>${text.replace("&", "&amp;")}</p>`);
+    const links = Array.from(root.querySelectorAll("a"));
+    expect(hrefs(root)).toEqual(["https://example.com/a?b=1&c=2#d", "http://example.org/"]);
+    expect(links.map((a) => a.textContent)).toEqual(["https://example.com/a?b=1&c=2#d", "http://example.org"]);
+    expect(links.every((a) => a.hasAttribute("data-copy-link"))).toBe(true);
+    expect(links[0].getAttribute("title")).toMatch(/copy web link/i);
+    expect(root.textContent).toBe(text);
+  });
+
+  it("links a www. address with http://, which browsers move to https://", () => {
+    const root = parse("<p>See www.example.com/x today</p>");
+    expect(hrefs(root)).toEqual(["http://www.example.com/x"]);
+    expect(root.querySelector("a")?.textContent).toBe("www.example.com/x");
+  });
+
+  it("links the capitalised address a phone keyboard writes at the start of a sentence", () => {
+    const root = parse("<p>Https://Example.com/Path. Www.example.net</p>");
+    expect(hrefs(root)).toEqual(["https://example.com/Path", "http://www.example.net/"]);
+  });
+
+  it("leaves sentence punctuation and unopened brackets out, and keeps a bracket the address opened", () => {
+    const root = parse(
+      "<p>(see https://example.com/x), https://en.wikipedia.org/wiki/Heat_(1995_film). " +
+        "Really? https://example.com/q?a=1,2! [https://example.org]</p>"
+    );
+    expect(hrefs(root)).toEqual([
+      "https://example.com/x",
+      "https://en.wikipedia.org/wiki/Heat_(1995_film)",
+      "https://example.com/q?a=1,2",
+      "https://example.org/",
+    ]);
+  });
+
+  it("leaves a www. inside an e-mail address or a longer word, and a bare scheme, as text", () => {
+    const root = parse("<p>me@www.example.com, files/www.example.com, xhttps://example.com, https:// and www.</p>");
+    expect(root.querySelector("a")).toBeNull();
+  });
+
+  it("leaves addresses in code and in links the sender made alone", () => {
+    const root = parse(
+      `<pre class="ql-syntax">https://example.com/a</pre><p><code>www.example.com</code> ` +
+        `<a href="https://example.com/b">https://example.com/c</a></p>`
+    );
+    expect(hrefs(root)).toEqual(["https://example.com/b"]);
+  });
+
+  it("turns a Quill about:blank link around a web address into one copy link", () => {
+    const root = parse(`<p><a href="about:blank" target="_blank">https://example.com/x</a></p>`);
+    expect(hrefs(root)).toEqual(["https://example.com/x"]);
+    expect(root.querySelector("a")?.hasAttribute("data-copy-link")).toBe(true);
+  });
+
+  it("leaves a typed address on the node's own origin as text, like a link to it", () => {
+    const address = `${window.location.origin}/render/APP/Evil`;
+    const root = parse(`<p>Open ${address} now</p>`);
+    expect(root.querySelector("a")).toBeNull();
+    expect(root.textContent).toBe(`Open ${address} now`);
+  });
+
+  it("keeps a web address inside a qortal:// URL, and a qortal:// URL inside a web address, as one link", () => {
+    const root = parse("<p>qortal://APP/Q-Tube?from=https://example.com and https://example.com/?to=qortal://APP/x</p>");
+    expect(hrefs(root)).toEqual(["qortal://APP/Q-Tube?from=https://example.com", "https://example.com/?to=qortal://APP/x"]);
+    expect(Array.from(root.querySelectorAll("a")).map((a) => a.hasAttribute("data-copy-link"))).toEqual([false, true]);
+  });
+
+  it.each([
+    `<p>https://example.com/x"/onpointerenter="alert(1)"/data-x="</p>`,
+    `<p>https://example.com/x'onmouseover='alert(1)'</p>`,
+    "<p>www.example.com/x`onclick=alert(1)`</p>",
+    `<p>https://example.com/x&lt;img src=x onerror=alert(1)&gt;</p>`,
+  ])("adds no handler or extra element for %s", (payload) => {
+    const root = parse(payload);
+    expect(handlerAttributes(root)).toEqual([]);
+    expect(root.querySelectorAll("img, script").length).toBe(0);
+    expect(root.querySelectorAll("a").length).toBe(1);
+    expect(Array.from(root.querySelector("a")!.attributes).map((a) => a.name).sort()).toEqual(["data-copy-link", "href", "title"]);
+    expect(root.textContent).toBe(new DOMParser().parseFromString(payload, "text/html").body.textContent);
+  });
+});
+
 describe("DisplayHtml", () => {
   const html = `<p><a href="https://example.com/x">Example</a> and <a href="qortal://APP/Q-Tube">Q-Tube</a></p>`;
   let prevented: boolean | null = null;
@@ -215,6 +300,15 @@ describe("DisplayHtml", () => {
         "Link copied. Hub can't open web links, so paste it in your browser."
       )
     );
+  });
+
+  it("copies a web address typed as text when it is tapped", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    renderBody("<p>Read https://example.com/news today</p>");
+    fireEvent.click(screen.getByRole("link", { name: "https://example.com/news" }));
+    expect(prevented).toBe(true);
+    expect(writeText).toHaveBeenCalledWith("https://example.com/news");
   });
 
   it("opens a qortal:// app link in a new Hub tab, and q-apps.js never sees the click", async () => {
@@ -299,5 +393,11 @@ describe("utils", () => {
     expect(handlerAttributes(root)).toEqual([]);
     expect(root.querySelector("a")?.getAttribute("href")).toBe("qortal://APP/x");
     expect(convertQortalLinks("<p>plain</p>")).toBe("<p>plain</p>");
+  });
+
+  it("convertQortalLinks links qortal:// URLs only", () => {
+    const root = document.createElement("div");
+    root.innerHTML = convertQortalLinks("<p>qortal://APP/x and https://example.com</p>");
+    expect(Array.from(root.querySelectorAll("a")).map((a) => a.getAttribute("href"))).toEqual(["qortal://APP/x"]);
   });
 });

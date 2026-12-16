@@ -12,7 +12,7 @@ import { useCallback, useMemo, type MouseEvent } from "react";
 import { useDispatch } from "react-redux";
 import DOMPurify from "dompurify";
 import { Box, styled } from "@mui/material";
-import { linkifyQortalText } from "./utils";
+import { linkifyText } from "./utils";
 import { toQuill1Html } from "./quillHtml";
 import { copyText } from "../GlobalContextMenu/GlobalContextMenu";
 import { setNotification } from "../../../state/features/notificationsSlice";
@@ -109,9 +109,12 @@ const Body = styled(Box)(({ theme }) => ({
     borderLeft: `4px solid ${theme.palette.primary.main}`,
     color: theme.palette.text.secondary,
   },
+  // Always underlined, so a link reads as a link by more than its colour.
   "& a": {
     color: theme.palette.primary.main,
+    textDecorationLine: "underline",
     textDecorationColor: theme.palette.primary.main,
+    textUnderlineOffset: "0.15em",
   },
   // Web, mail and phone links copy themselves (see DisplayHtml); the arrow says they leave Qortal.
   "& a[data-copy-link]": { cursor: "copy" },
@@ -216,14 +219,16 @@ export function copyTarget(href: string): { kind: CopyKind; text: string } | nul
 }
 
 /**
- * Decides what each link in a body may do:
+ * Decides what each link in a body may do, whether the sender made it a link
+ * or typed the address as text (linkifyText):
  *
  * - qortal:// links stay, with the lower-case scheme, and the app opens them
  *   through Hub on click (utils/qortalLinks.ts); q-apps.js never sees them.
  * - Web, mail and phone links are marked, and DisplayHtml copies them on
  *   click instead: Core's q-apps.js swallows clicks on http(s) links in
- *   every Q-App, Hub can't open web pages, and Hub's frame sandbox (no
- *   allow-popups or allow-top-navigation) blocks mailto: and tel:.
+ *   every Q-App, Hub has no request that opens a web page (its OPEN_NEW_TAB
+ *   takes qortal:// links only), and Hub's frame sandbox (no allow-popups
+ *   or allow-top-navigation) blocks mailto: and tel:.
  * - Any other link becomes its text. A relative or same-origin link would
  *   load another page of the node, such as another Q-App, inside this
  *   frame, and Hub would still treat that page as Q-Mail. A link with no
@@ -259,23 +264,23 @@ function describeQortalLinks(root: ParentNode): void {
   });
 }
 
-function settleLinks(root: ParentNode): void {
-  root.querySelectorAll("a").forEach((a) => {
+function settleLinks(links: Iterable<HTMLAnchorElement>): void {
+  for (const a of links) {
     const decision = linkPolicy(a.getAttribute("href") ?? "");
     if (decision.kind === "qortal") {
       a.setAttribute("href", decision.href);
-      return;
+      continue;
     }
     if (decision.kind === "text") {
       a.replaceWith(...a.childNodes);
-      return;
+      continue;
     }
     const target = decision.copy;
     if (target.kind === "web") a.setAttribute("href", target.text);
     a.setAttribute("data-copy-link", "");
     a.setAttribute("title", COPY_TEXT[target.kind].title);
     a.removeAttribute("target");
-  });
+  }
 }
 
 /**
@@ -297,8 +302,9 @@ export function sanitizeMessageHtml(html: string | null | undefined): string {
     RETURN_DOM_FRAGMENT: true,
   });
   dropInlineColours(fragment);
-  settleLinks(fragment);
-  linkifyQortalText(fragment);
+  settleLinks(fragment.querySelectorAll("a"));
+  // Addresses typed as text, and those in links the step above dropped, get the same policy.
+  settleLinks(linkifyText(fragment));
   describeQortalLinks(fragment);
   // Serialise in DOMPurify's inert document, so nothing loads before render.
   const box = fragment.ownerDocument.createElement("div");

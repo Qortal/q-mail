@@ -219,7 +219,7 @@ const ALL_ROWS = [...INBOX, ...LOOKALIKE_INBOX, ...SECOND_INBOX, ...ALIAS_INBOX,
 
 // ---- decrypted bodies (data contract §3a, §7) ------------------------------
 const BODY_HTML =
-  '<p>Hi there,</p><p>Here are the files from the <strong>coast trip</strong>, plus the notes we talked about:</p><ul><li>photos from the harbour</li><li>the spec sheet, as a PDF</li><li>a short voice note</li></ul><p>The build command, for reference:</p><pre class="ql-syntax" spellcheck="false">cd "apps/Q-Mail+" &amp;&amp; npm run build\n</pre><p>Links open in Hub: <a href="qortal://APP/Q-Share" rel="noopener noreferrer" target="_blank">qortal://APP/Q-Share</a></p><p>— sent from a phone</p>';
+  '<p>Hi there,</p><p>Here are the files from the <strong>coast trip</strong>, plus the notes we talked about:</p><ul><li>photos from the harbour</li><li>the spec sheet, as a PDF</li><li>a short voice note</li></ul><p>The build command, for reference:</p><pre class="ql-syntax" spellcheck="false">cd "apps/Q-Mail+" &amp;&amp; npm run build\n</pre><p>Links open in Hub: <a href="qortal://APP/Q-Share" rel="noopener noreferrer" target="_blank">qortal://APP/Q-Share</a></p><p>The photos are on the web too, https://photos.example.com/albums/coast-trip-2026/harbour-and-lighthouse?size=large, and the route is at www.example.org.</p><p>— sent from a phone</p>';
 
 const LOCKED = new Set([inboxId(NAME, ADDRESS, 'm04'), inboxId(NAME, ADDRESS, 'm09'), inboxId(NAME, ADDRESS, 'm15'), inboxId(NAME, ADDRESS, 'm23')]);
 
