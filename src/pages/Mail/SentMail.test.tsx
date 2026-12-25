@@ -121,6 +121,51 @@ describe('SentMail', () => {
     expect(screen.getByText('To: bob')).toBeTruthy()
   })
 
+  describe('deleting mail sent to an alias', () => {
+    const aliasMail = { identifier: '_mail_qortal_qmail_shop_mail_7', name: 'alice', created: 1_007 }
+    const deleteIt = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete sent message' }))
+      await screen.findByRole('dialog')
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    }
+    const publish = vi.fn((_request: any) => true)
+
+    beforeEach(() => {
+      publish.mockClear()
+      mockFetchRoute(/query=_mail_qortal_qmail_/, [aliasMail])
+      mockFetchRoute(/query=qortal_qmail_&/, [])
+      mockQortalAction('SEARCH_NAMES', [])
+      mockQortalAction('GET_ACCOUNT_DATA', (request: any) => ({ publicKey: `PK_${request.address}` }))
+      mockQortalAction('PUBLISH_MULTIPLE_QDN_RESOURCES', publish)
+    })
+
+    it('encrypts the placeholder to the recipient of the opened message, not to the alias', async () => {
+      const store = makeStore()
+      mockQortalAction('GET_NAME_DATA', (request: any) => {
+        if (request.name === 'Bob') return { name: 'Bob', owner: 'QBob' }
+        throw { error: 401, message: 'name unknown' }
+      })
+      store.dispatch(addToHashMapMail({ id: aliasMail.identifier, isValid: true, user: 'alice', recipient: 'Bob', subject: 'Hi' }))
+      renderSent(store, <SentMail instanceNames={['alice']} onOpen={async () => {}} />)
+      await deleteIt()
+      await waitFor(() => expect(publish).toHaveBeenCalledTimes(1))
+      const request = publish.mock.calls[0][0]
+      expect(request.publicKeys).toEqual(['PK_QBob'])
+      expect(request.resources[0].identifier).toBe(aliasMail.identifier)
+      expect(JSON.parse(atob(request.resources[0].data64)).recipient).toBe('Bob')
+      await screen.findByText('No sent mail yet')
+    })
+
+    it('asks to open the message first when it was not opened, even if the alias is a registered name', async () => {
+      const store = makeStore()
+      mockQortalAction('GET_NAME_DATA', (request: any) => ({ name: request.name, owner: 'QStranger' }))
+      renderSent(store, <SentMail instanceNames={['alice']} onOpen={async () => {}} />)
+      await deleteIt()
+      await waitFor(() => expect(JSON.stringify(store.getState().notifications)).toContain('Open it once, then try deleting again.'))
+      expect(publish).not.toHaveBeenCalled()
+    })
+  })
+
   it('shows the empty state with Compose', async () => {
     const store = makeStore()
     mockFetchRoute(/query=/, [])

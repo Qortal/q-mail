@@ -11,7 +11,8 @@
  * Resources not on the node (docs/QORTAL.md → Hub & GO pitfalls 14):
  * - not downloaded yet: "Fetching from peers…", and the fetch itself is
  *   asked again at 2, 4, 8 and 16 s;
- * - a "D" body: the sender removed it; the row leaves the inbox list;
+ * - a "D" body or a tombstone: the sender removed it; the row leaves the
+ *   inbox list, and counts as read (the next start lists it again);
  * - after those retries, three stalled polls or a node that stops
  *   answering: the row's sender and date with "Not available on your node
  *   right now" and a Retry, never an endless skeleton.
@@ -21,7 +22,7 @@ import React from "react";
 import { RootState } from "../../state/store";
 import { useDispatch, useSelector } from "react-redux";
 import { fetchAndEvaluateMail } from "../../utils/fetchMail";
-import { addToHashMapMail, removeMessages } from "../../state/features/mailSlice";
+import { addToHashMapMail, markRead, removeMessages } from "../../state/features/mailSlice";
 import { EmptyState, ErrorState, FetchingFromPeers } from "../../layout/states";
 import { useResourceReady } from "../../components/AttachmentPreview/useResourceReady";
 import { exactMailDate } from "./readerTime";
@@ -111,6 +112,7 @@ const OpenMailForMessage = ({ open, handleClose, fileInfo }: OpenMailProps) => {
           setPhase("failed");
         } else if (res.deleted) {
           dispatch(removeMessages({ ids: [ref.identifier] }));
+          dispatch(markRead({ ids: [ref.identifier] }));
           setPhase("deleted");
         } else if (res.unableToDecrypt) {
           setPhase("unableToDecrypt");

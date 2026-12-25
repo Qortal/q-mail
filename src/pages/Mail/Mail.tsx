@@ -23,7 +23,7 @@ import { setNotification } from "../../state/features/notificationsSlice";
 import { useModal } from "../../components/common/useModal";
 import useConfirmationModal from "../../hooks/useConfirmModal";
 import { OpenMail } from "./OpenMail";
-import { THREAD_SERVICE_TYPE } from "../../constants/mail";
+import { MAIL_SERVICE_TYPE, THREAD_SERVICE_TYPE } from "../../constants/mail";
 import { executeEvent } from "../../utils/events";
 import { GroupedMailboxList } from "./GroupedMailboxList";
 import { MailboxSearchBar } from "./MailboxSearchBar";

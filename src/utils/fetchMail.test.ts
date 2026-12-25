@@ -42,6 +42,20 @@ describe('fetchAndEvaluateMail', () => {
     expect(qortalCalls('DECRYPT_DATA')).toHaveLength(0)
   })
 
+  it.each([
+    { subject: '__qmail_deleted__' },
+    { subject: '', generalData: { deleted: true, deletedAt: 5, thread: [], threadV2: [] } },
+  ])('reports the placeholder of a deleted sent message as deleted, and saves no subject (%o)', async (fields) => {
+    mockQortalAction('FETCH_QDN_RESOURCE', 'ENC')
+    mockQortalAction('DECRYPT_DATA', btoa(JSON.stringify({ ...mailJson, textContentV2: '', ...fields })))
+    const saved: any[] = []
+    const res = await fetchAndEvaluateMail(row, (v) => saved.push(v), 'bob')
+    expect(res).toEqual({ ...row.content, isValid: false, deleted: true, id: row.messageIdentifier, user: 'alice' })
+    expect(saved).toEqual([res])
+    expect(localStorage.getItem('qmail_persistance_bob')).toBeNull()
+    expect(qortalCalls('ENCRYPT_DATA')).toHaveLength(0)
+  })
+
   it('keeps the attachments\' names in the subject cache, encrypted, and adds them to an entry from before', async () => {
     localStorage.clear()
     const withFiles = { ...mailJson, attachments: [{ originalFilename: 'plan.pdf' }, { filename: 'x.png' }] }
@@ -57,6 +71,17 @@ describe('fetchAndEvaluateMail', () => {
     // Next time nothing is encrypted again.
     await fetchAndEvaluateMail(row, undefined, 'bob')
     expect(qortalCalls('ENCRYPT_DATA')).toHaveLength(1)
+  })
+
+  it('keeps every subject when several messages are decrypted at once', async () => {
+    mockQortalAction('FETCH_QDN_RESOURCE', 'ENC')
+    mockQortalAction('DECRYPT_DATA', btoa(JSON.stringify(mailJson)))
+    mockQortalAction('ENCRYPT_DATA', () => new Promise((resolve) => setTimeout(() => resolve('encrypted-subject'), 5)))
+    localStorage.setItem('qmail_persistance_bob', JSON.stringify({ before: { timestamp: 1, subject: 'old', attachments: false } }))
+    await Promise.all(['m1', 'm2', 'm3'].map((id) => fetchAndEvaluateMail({ ...row, messageIdentifier: id }, undefined, 'bob')))
+    const saved = JSON.parse(localStorage.getItem('qmail_persistance_bob') || '{}')
+    expect(Object.keys(saved).sort()).toEqual(['before', 'm1', 'm2', 'm3'])
+    expect(saved.m1).toMatchObject({ subject: 'encrypted-subject', attachments: false })
   })
 
   it('names for the cache: at most 8, without line breaks', () => {
