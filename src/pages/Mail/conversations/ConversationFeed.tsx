@@ -259,7 +259,12 @@ function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
         if (row) latest.current.leaving(() => latest.current.onOpenFull(row.user, row.id, row));
       },
       markUnread: message => latest.current.onMarkUnread(rowsOf(message)),
-      archive: message => latest.current.onArchive(rowsOf(message)),
+      archive: message => {
+        const archive = () => latest.current.onArchive(rowsOf(message));
+        // Without its last message the conversation goes, and the composer with it.
+        if (latest.current.conversation.messages.length > 1) archive();
+        else latest.current.leaving(archive);
+      },
       retry: message => retryBody(message.copies[0], latest.current.ownNames),
       pickTopic: setTopic,
       expand: () => {

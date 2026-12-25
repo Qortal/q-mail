@@ -394,6 +394,70 @@ describe('sending from a conversation', () => {
     expect(request.resources).toHaveLength(3)
   })
 
+  it('keeps a Cc list the user changed, with no text, as they left it', async () => {
+    const answer = (request: any) => ({ name: request.name, owner: `Q${request.name}owner` })
+    mockQortalAction('GET_NAME_DATA', answer)
+    setUp(group)
+    const view = renderFeed(opened('alice', 'bob', 'carol'))
+    const reply = () => fireEvent.click(screen.getByRole('button', { name: 'Reply in Trip' }))
+    const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft' }))
+    const storageKey = `qmail_compose_drafts_${address}`
+    const stored = () => Object.entries(JSON.parse(localStorage.getItem(storageKey) || '{}')) as [string, any][]
+    reply()
+    const editor = await waitFor(() => {
+      const node = view.container.querySelector('.ql-container')
+      if (!node) throw new Error('no editor yet')
+      return node as HTMLElement
+    })
+    act(() => void (Quill.find(editor) as Quill).insertText(0, 'x', 'user'))
+    close()
+    // Dave was added, carol could not be looked up, and there is no text.
+    const [key, draft] = stored()[0]
+    const person = (name: string) => ({ name, publicKey: 'pk', address: `Q${name}owner` })
+    localStorage.setItem(storageKey, JSON.stringify({ [key]: { ...draft, value: '', ccNames: [person('bob'), person('dave')], ccPending: ['carol'] } }))
+    resetNameCache()
+    mockQortalAction('GET_NAME_DATA', (request: any) => (request.name === 'carol' ? {} : answer(request)))
+    reply()
+    const field = await screen.findByRole('textbox', { name: 'Cc name' })
+    await waitFor(() => expect(screen.getByText('dave')).toBeTruthy())
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(stored()).toHaveLength(1)
+    // Carol is added by hand and taken out again: she must not come back.
+    resetNameCache()
+    mockQortalAction('GET_NAME_DATA', answer)
+    fireEvent.change(field, { target: { value: 'carol' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    const chip = await waitFor(() => {
+      const icons = view.container.querySelectorAll('.MuiChip-deleteIcon')
+      if (icons.length !== 3) throw new Error('not added yet')
+      return icons[2]
+    })
+    fireEvent.click(chip)
+    close()
+    const [[, left]] = stored()
+    expect(left.ccNames.map((name: any) => name.name)).toEqual(['bob', 'dave'])
+    expect(left.ccPending).toBeUndefined()
+  })
+
+  it('asks before an archive takes the composer and its files away', async () => {
+    setUp([chat[0]])
+    const onArchive = vi.fn()
+    const view = renderFeed(opened('alice'), { onArchive })
+    fireEvent.click(screen.getByRole('button', { name: 'Reply in Lunch' }))
+    const input = await waitFor(() => {
+      const node = view.container.querySelector('input[type=file]')
+      if (!node) throw new Error('no composer yet')
+      return node as HTMLInputElement
+    })
+    fireEvent.change(input, { target: { files: [new File(['x'], 'plan.txt', { type: 'text/plain' })] } })
+    await screen.findByText(/plan\.txt/)
+    fireEvent.click(screen.getAllByRole('button', { name: /More|actions/i })[0])
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Archive/ }))
+    expect(onArchive).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: 'Close anyway' }))
+    await waitFor(() => expect(onArchive).toHaveBeenCalledTimes(1))
+  })
+
   it('asks before attached files are lost', async () => {
     setUp([chat[0]])
     const onClose = vi.fn()

@@ -1132,6 +1132,15 @@ export const NewMessage = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replyTo]);
 
+  // A name that made it into Cc is no longer missing: taking it out again must stick.
+  useEffect(() => {
+    setCcMissing(current => {
+      const added = new Set(ccNames.map(chip => normalizeValue(chip.name)));
+      const left = current.filter(name => !added.has(normalizeValue(name)));
+      return left.length === current.length ? current : left;
+    });
+  }, [ccNames]);
+
   // Looks the names up and adds them to Cc: a separate encrypted copy each,
   // listed in `cc`. Returns the clean-up that drops a late answer.
   const fillCc = (others: string[], purpose: string, forDraft = false): (() => void) => {
@@ -1170,7 +1179,8 @@ export const NewMessage = ({
           ...prev,
           ...chips.filter(chip => !known.has(normalizeValue(chip.name))),
         ];
-        initialCcRef.current = next.map(chip => chip.name);
+        // A draft's Cc may hold names the user added: those count as content.
+        if (!forDraft) initialCcRef.current = next.map(chip => chip.name);
         return next;
       });
       if (missing.length) {

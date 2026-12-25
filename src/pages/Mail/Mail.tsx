@@ -2608,7 +2608,17 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     unreadCounts,
     user?.name,
   ]);
-  const onSelectSidebarItem = useCallback(
+  const leaveComposerRef = useRef<LeaveComposer | null>(null);
+  /** Does something that takes the composer under a conversation away: it asks first when files would be lost. */
+  const leavingComposer = useCallback((then: () => void) => {
+    const leave = leaveComposerRef.current;
+    if (!leave) return then();
+    leave(() => {
+      leaveComposerRef.current = null;
+      then();
+    });
+  }, []);
+  const selectSidebarItem = useCallback(
     (itemId: string) => {
       const closeSidebarIfTransient = () => {
         setRailOpen(false);
@@ -2799,6 +2809,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       publishMailStateToQdn,
       selectedAliasInboxName,
     ]
+  );
+  const onSelectSidebarItem = useCallback(
+    (itemId: string) => {
+      if (itemId === PUBLISH_STATE_ITEM_ID) selectSidebarItem(itemId);
+      else leavingComposer(() => selectSidebarItem(itemId));
+    },
+    [leavingComposer, selectSidebarItem]
   );
 
   useEffect(() => {
@@ -3000,6 +3017,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const composerCountRef = useRef(0);
   const onConversationComposer = useCallback((leave: LeaveComposer | null) => {
     composerCountRef.current += 1;
+    leaveComposerRef.current = leave;
     setConversationComposer(leave && { leave, count: composerCountRef.current });
   }, []);
   const conversationTokenRef = useRef(0);
@@ -3342,14 +3360,14 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           messages={inboxSearchResults}
           mailboxType="inbox"
           showSelectAll
-          openMessage={openMessage}
+          openMessage={isConversationView ? (...args) => leavingComposer(() => void openMessage(...args)) : openMessage}
           openedMessageId={message?.id || message?.identifier}
           onMarkAsRead={markMessagesAsRead}
           onMarkAsUnread={markMessagesAsUnread}
           onArchive={archiveMessages}
           onUndoArchive={unarchiveMessages}
-          onReply={openReplyComposerFromMessage}
-          onForward={openForwardComposerFromMessage}
+          onReply={isConversationView ? (...args) => leavingComposer(() => openReplyComposerFromMessage(...args)) : openReplyComposerFromMessage}
+          onForward={isConversationView ? payload => leavingComposer(() => openForwardComposerFromMessage(payload)) : openForwardComposerFromMessage}
           highlightTerms={inboxSearchStatus.terms}
           status={
             isLoading ||
@@ -3468,7 +3486,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
               terms={allMailStatus.terms}
               status={isLoadingAllMail && !allMailRows.length ? "loading" : "ready"}
               openedMessageId={message?.id || message?.identifier}
-              onOpen={openSearchResult}
+              onOpen={hit => leavingComposer(() => openSearchResult(hit))}
             />
           ) : (
             <React.Suspense fallback={<ListSkeleton />}>{listBody}</React.Suspense>
