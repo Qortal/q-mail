@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { HubThemeProvider } from '../../hub-theme'
@@ -15,7 +15,7 @@ import { resetGroupMembersCache } from '../../utils/groupMembersCache'
 import { resetThreadDataCache } from './threadData'
 import { resetAvatarAttempts } from './ThreadAvatar'
 import { readViewedThreads } from './threadUnread'
-import { THREAD_POLL_MS, Thread, buildReplyQuoteHtml, newerRows, postPlainText } from './Thread'
+import { POST_FETCH_ATTEMPTS, THREAD_POLL_MS, Thread, buildReplyQuoteHtml, newerRows, postPlainText } from './Thread'
 
 function makeStore() {
   const store = configureStore({
@@ -177,6 +177,78 @@ describe('Thread poll', () => {
     expect(posts[0]).toContain('First post')
     expect(posts[1]).toContain('Late post')
     expect(posts[2]).toContain('My post')
+  })
+
+  it('fetches a post again with the next polls while the node has not got it yet', async () => {
+    mockPosts([row('m1', 2_000)], { m1: 'First post' })
+    let available = false
+    mockQortalAction('FETCH_QDN_RESOURCE', (request: Record<string, any>) => {
+      if (!available) throw { error: 1401, message: 'Data unavailable. Please try again later.' }
+      return `enc:${request.identifier}`
+    })
+    renderThread()
+    await tick(0)
+    expect(screen.getByLabelText('Decrypting post')).toBeTruthy()
+    available = true
+    await tick(THREAD_POLL_MS * 1.2)
+    expect(screen.getByText('First post')).toBeTruthy()
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(2)
+  })
+
+  it('says a post is not available after a few tries, and tries again on Retry', async () => {
+    mockPosts([row('m1', 2_000)], { m1: 'First post' })
+    let available = false
+    mockQortalAction('FETCH_QDN_RESOURCE', (request: Record<string, any>) => {
+      if (!available) throw { error: 1401, message: 'Data unavailable. Please try again later.' }
+      return `enc:${request.identifier}`
+    })
+    renderThread()
+    await tick(0)
+    await tick(10 * THREAD_POLL_MS)
+    expect(screen.getByText('Not available on your node right now.')).toBeTruthy()
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(POST_FETCH_ATTEMPTS)
+    // No more requests until the user asks.
+    await tick(20 * THREAD_POLL_MS)
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(POST_FETCH_ATTEMPTS)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await tick(0)
+    expect(screen.getByText('Not available on your node right now.')).toBeTruthy()
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(POST_FETCH_ATTEMPTS + 1)
+    available = true
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await tick(0)
+    expect(screen.getByText('First post')).toBeTruthy()
+    expect(screen.queryByText('Not available on your node right now.')).toBeNull()
+  })
+
+  it('does not ask twice for a post while the node is still answering', async () => {
+    mockPosts([row('m1', 2_000)], { m1: 'First post' })
+    let answer: (body: string) => void = () => {}
+    mockQortalAction('FETCH_QDN_RESOURCE', () => new Promise((resolve) => (answer = resolve)))
+    renderThread()
+    await tick(5 * THREAD_POLL_MS)
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(1)
+    answer(`enc:${row('m1', 2_000).identifier}`)
+    await tick(0)
+    expect(screen.getByText('First post')).toBeTruthy()
+  })
+
+  it('says when a post was removed or cannot be decrypted, and does not fetch it again', async () => {
+    mockPosts([row('m2', 3_000), row('m1', 2_000)], {})
+    mockQortalAction('FETCH_QDN_RESOURCE', (request: Record<string, any>) =>
+      request.identifier.endsWith('_m1') ? btoa('D') : `enc:${request.identifier}`
+    )
+    mockQortalAction('DECRYPT_DATA', () => {
+      throw new Error('Unable to decrypt')
+    })
+    renderThread()
+    await tick(0)
+    const posts = screen.getAllByRole('article').map((node) => node.textContent)
+    expect(posts[0]).toContain('This post was removed by its author.')
+    expect(posts[1]).toContain("This post can't be decrypted.")
+    expect(screen.queryByLabelText('Decrypting post')).toBeNull()
+    await tick(10 * THREAD_POLL_MS)
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(2)
   })
 })
 
