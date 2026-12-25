@@ -81,6 +81,7 @@ import {
   type PublishBaseInput,
   type QMailPublishedSettings,
   type QMailPublishedStateEntry,
+  type RemovedAliases,
 } from "../../utils/mailStateDocument";
 import {
   PublishedStateReadError,
@@ -645,6 +646,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const publishedStateVersionRef = useRef<number | null>(null);
   // The settings in that document, to tell what was changed on this device.
   const publishedSettingsRef = useRef<QMailPublishedSettings | null>(null);
+  // Per address, this session: the aliases and reply links removed here. Another
+  // device's older copy must not bring them back once the removal is published.
+  const removedAliasesRef = useRef(new Map<string, RemovedAliases>());
   // The name and address those belong to: a publish or load can outlast them.
   const mailStateOwnerRef = useRef("");
   // Why the published state did not load on sign-in (null: it loaded, the
@@ -1830,6 +1834,15 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     return () => handle.cancel();
   }, []);
 
+  const removedAliasesOf = useCallback((address: string): RemovedAliases => {
+    let removed = removedAliasesRef.current.get(address);
+    if (!removed) {
+      removed = { aliases: new Set(), links: new Set() };
+      removedAliasesRef.current.set(address, removed);
+    }
+    return removed;
+  }, []);
+
   const addWatchedAliasByName = useCallback(
     (aliasName: string) => {
       const nextAlias = aliasName.trim();
@@ -1841,15 +1854,24 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       if (watchedAliasSet.has(normalizedAlias)) {
         return false;
       }
+      removedAliasesOf(watchedAliasOwnerAddress).aliases.delete(normalizedAlias);
       setWatchedAliases(previous => [...previous, nextAlias]);
       return true;
     },
-    [normalizedUserName, watchedAliasSet]
+    [
+      normalizedUserName,
+      removedAliasesOf,
+      watchedAliasOwnerAddress,
+      watchedAliasSet,
+    ]
   );
 
   const removeWatchedAlias = useCallback((aliasName: string) => {
     const normalizedAlias = aliasName.trim().toLowerCase();
     if (!normalizedAlias) return;
+    const removed = removedAliasesOf(watchedAliasOwnerAddress);
+    removed.aliases.add(normalizedAlias);
+    if (aliasReplyLinks[normalizedAlias]) removed.links.add(normalizedAlias);
     setWatchedAliases(previous => {
       return previous.filter(
         name => name.trim().toLowerCase() !== normalizedAlias
@@ -1863,7 +1885,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       delete nextLinks[normalizedAlias];
       return nextLinks;
     });
-  }, []);
+  }, [aliasReplyLinks, removedAliasesOf, watchedAliasOwnerAddress]);
 
   const setLinkedReplyAlias = useCallback(
     (aliasName: string, replyAlias: string) => {
@@ -1873,18 +1895,22 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       if (normalizedAliasName === normalizedReplyAlias.toLowerCase()) {
         return false;
       }
+      removedAliasesOf(watchedAliasOwnerAddress).links.delete(
+        normalizedAliasName
+      );
       setAliasReplyLinks(previous => ({
         ...previous,
         [normalizedAliasName]: normalizedReplyAlias,
       }));
       return true;
     },
-    []
+    [removedAliasesOf, watchedAliasOwnerAddress]
   );
 
   const clearLinkedReplyAlias = useCallback((aliasName: string) => {
     const normalizedAliasName = aliasName.trim().toLowerCase();
     if (!normalizedAliasName) return;
+    removedAliasesOf(watchedAliasOwnerAddress).links.add(normalizedAliasName);
     setAliasReplyLinks(previous => {
       if (
         !Object.prototype.hasOwnProperty.call(previous, normalizedAliasName)
@@ -1895,7 +1921,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       delete nextLinks[normalizedAliasName];
       return nextLinks;
     });
-  }, []);
+  }, [removedAliasesOf, watchedAliasOwnerAddress]);
 
   const persistAliasScanCheckpoint = useCallback(
     (ownerAddress: string, checkpoint: AliasScanCheckpoint, seen: string[]) => {
@@ -2025,6 +2051,10 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
 
       const newlyDiscoveredAliases = Array.from(result.discoveredAliases.values());
       if (newlyDiscoveredAliases.length > 0) {
+        const removed = removedAliasesOf(ownerAddress);
+        newlyDiscoveredAliases.forEach(aliasName => {
+          removed.aliases.delete(aliasName.trim().toLowerCase());
+        });
         setWatchedAliases(previous => {
           const deduped = new Map<string, string>();
           [...previous, ...newlyDiscoveredAliases].forEach(aliasName => {
@@ -2079,6 +2109,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     isAliasScanRunning,
     ownedNameCandidates,
     persistAliasScanCheckpoint,
+    removedAliasesOf,
     watchedAliases,
     watchedAliasOwnerAddress,
   ]);
@@ -2219,6 +2250,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         watchedAliases,
         aliasReplyLinks,
         knownSettings,
+        removedAliases: removedAliasesOf(watchedAliasOwnerAddress),
       };
       // Not loaded this session (declined, or still waiting on peers), or
       // another device published since: merge that instead of replacing it.
@@ -2345,11 +2377,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     localMailStateById,
     ownedNameCandidates,
     publishedMailStateById,
+    removedAliasesOf,
     textSize,
     uiTheme,
     unarchived,
     user?.address,
     user?.name,
+    watchedAliasOwnerAddress,
     watchedAliases,
   ]);
 
@@ -2451,16 +2485,27 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       // appearance is only remembered for Settings → Sync → Restore.
       const loadedSettings = parsed.settings;
       if (loadedSettings) {
+        const removed = removedAliasesOf(watchedAliasOwnerAddress);
         // The footer fills an empty one only; a local footer is never replaced.
         applyPublishedFooter(user?.address, loadedSettings.footer);
         if (loadedSettings.watchedAliases.length) {
           setWatchedAliases(current =>
-            mergeWatchedAliases(current, loadedSettings.watchedAliases)
+            mergeWatchedAliases(
+              current,
+              loadedSettings.watchedAliases,
+              [],
+              removed
+            )
           );
         }
         if (Object.keys(loadedSettings.aliasReplyLinks).length) {
           setAliasReplyLinks(current =>
-            mergeAliasReplyLinks(current, loadedSettings.aliasReplyLinks)
+            mergeAliasReplyLinks(
+              current,
+              loadedSettings.aliasReplyLinks,
+              {},
+              removed
+            )
           );
         }
         if (loadedSettings.uiTheme || loadedSettings.textSize) {
@@ -2499,9 +2544,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     }
   }, [
     dispatch,
+    removedAliasesOf,
     showLoadPublishedStateModal,
     user?.name,
     user?.address,
+    watchedAliasOwnerAddress,
   ]);
 
   const renderAuthenticationPrompt = useCallback(

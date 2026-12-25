@@ -298,6 +298,22 @@ describe('mergeRemoteStateIntoPublishBase', () => {
     expect(merged.aliasReplyLinks).toEqual({})
   })
 
+  it('does not bring back aliases and links whose removal was already published', () => {
+    const remote = {
+      messages: {},
+      archived: {},
+      settings: {
+        watchedAliases: ['bob', 'Gone', 'new'],
+        aliasReplyLinks: { gone: 'x', bob: 'unlinked', new: 'n' },
+      },
+    }
+    const removedAliases = { aliases: new Set(['gone']), links: new Set(['bob']) }
+    const knownSettings = { watchedAliases: ['bob'], aliasReplyLinks: {} }
+    const merged = mergeRemoteStateIntoPublishBase({ ...base, knownSettings, removedAliases }, remote)
+    expect(merged.watchedAliases).toEqual(['bob', 'new'])
+    expect(merged.aliasReplyLinks).toEqual({ new: 'n' })
+  })
+
   it('changes nothing when there is no published document', () => {
     expect(mergeRemoteStateIntoPublishBase(base, null)).toBe(base)
   })

@@ -121,19 +121,29 @@ export const normalizePublishedSettings = (
   return settings;
 };
 
+/** Lower-cased aliases removed on this device this session, and aliases whose reply link was. */
+export interface RemovedAliases {
+  aliases: Set<string>;
+  links: Set<string>;
+}
+
 /**
  * Union of watched aliases: the local list first and its spellings kept. An
  * alias in `known` (the list last in sync) that the device no longer has was
- * removed here, so it is not added back.
+ * removed here, so it is not added back; nor is one in `removed`, which still
+ * holds after the removal was published and `known` no longer has the alias.
  */
 export const mergeWatchedAliases = (
   local: string[],
   published: string[],
-  known: string[] = []
+  known: string[] = [],
+  removed?: RemovedAliases
 ): string[] => {
   const knownKeys = new Set(normalizeWatchedAliases(known).map(alias => alias.toLowerCase()));
   const added = normalizeWatchedAliases(published).filter(
-    alias => !knownKeys.has(alias.toLowerCase())
+    alias =>
+      !knownKeys.has(alias.toLowerCase()) &&
+      !removed?.aliases.has(alias.toLowerCase())
   );
   const merged = normalizeWatchedAliases([...local, ...added]);
   const localNormalized = normalizeWatchedAliases(local);
@@ -144,12 +154,14 @@ export const mergeWatchedAliases = (
 /**
  * Union of reply links: a link the device already has wins over the document's,
  * unless it is still the one in `known` (the links last in sync). A link in
- * `known` that the device no longer has was removed here and stays removed.
+ * `known` that the device no longer has was removed here and stays removed, as
+ * does one in `removed` or of an alias in it.
  */
 export const mergeAliasReplyLinks = (
   local: Record<string, string>,
   published: Record<string, string>,
-  known: Record<string, string> = {}
+  known: Record<string, string> = {},
+  removed?: RemovedAliases
 ): Record<string, string> => {
   const merged = normalizeAliasReplyLinks(local);
   const knownNormalized = normalizeAliasReplyLinks(known);
@@ -157,6 +169,7 @@ export const mergeAliasReplyLinks = (
   Object.entries(normalizeAliasReplyLinks(published)).forEach(
     ([alias, replyAlias]) => {
       if (merged[alias] === replyAlias) return;
+      if (removed?.links.has(alias) || removed?.aliases.has(alias)) return;
       if (merged[alias] !== knownNormalized[alias]) return;
       merged[alias] = replyAlias;
       changed = true;
@@ -325,6 +338,8 @@ export interface PublishBaseInput {
   aliasReplyLinks: Record<string, string>;
   /** The settings last loaded or published this session: what differs from them was changed here. */
   knownSettings?: QMailPublishedSettings | null;
+  /** Aliases and reply links removed on this device this session. */
+  removedAliases?: RemovedAliases;
 }
 
 /**
@@ -359,12 +374,14 @@ export const mergeRemoteStateIntoPublishBase = (
     watchedAliases: mergeWatchedAliases(
       base.watchedAliases,
       remote.settings?.watchedAliases || [],
-      base.knownSettings?.watchedAliases
+      base.knownSettings?.watchedAliases,
+      base.removedAliases
     ),
     aliasReplyLinks: mergeAliasReplyLinks(
       base.aliasReplyLinks,
       remote.settings?.aliasReplyLinks || {},
-      base.knownSettings?.aliasReplyLinks
+      base.knownSettings?.aliasReplyLinks,
+      base.removedAliases
     ),
   };
 };

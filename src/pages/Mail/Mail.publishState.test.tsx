@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { MemoryRouter } from 'react-router-dom'
@@ -185,6 +185,40 @@ describe('publishing the mail state', () => {
     expect(remote!.doc.messages['_mail_qortal_qmail_sales_mail_1']).toMatchObject({ read: true })
     expect(remote!.doc.messages['_mail_qortal_qmail_sales_mail_2']).toBeUndefined()
     expect(sync.current!.hasPendingChanges).toBe(false)
+  })
+
+  it('keeps a published alias removal when another device publishes its older copy', async () => {
+    const { publish, getByRole, findByRole, findByPlaceholderText } = await openWithMorningState()
+    const storedAliases = () => JSON.parse(localStorage.getItem(`qmail_watched_aliases_${ADDRESS}`)!)
+    const storedLinks = () => JSON.parse(localStorage.getItem(`qmail_alias_reply_links_${ADDRESS}`)!)
+    const staleCopy = () => {
+      remote = {
+        doc: { ...morning(), settings: { ...morning().settings, aliasReplyLinks: { old: 'reply' } } },
+        at: remote!.at + 1_000,
+      }
+    }
+    fireEvent.click(getByRole('button', { name: 'Open mailboxes menu' }))
+    fireEvent.click(await findByRole('button', { name: 'Aliases' }))
+    fireEvent.click(await findByRole('button', { name: 'Remove alias old' }))
+    await publish()
+    expect(remote!.doc.settings.watchedAliases).toEqual(['sales'])
+
+    staleCopy()
+    await publish()
+    expect(remote!.doc.settings.watchedAliases).toEqual(['sales'])
+    expect(remote!.doc.settings.aliasReplyLinks).toEqual({})
+    expect(storedAliases()).toEqual(['sales'])
+    expect(storedLinks()).toEqual({})
+
+    // Added again, it is an alias like any other: the other device's link for it counts.
+    const input = await findByPlaceholderText('Add alias')
+    fireEvent.change(input, { target: { value: 'old' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    staleCopy()
+    await publish()
+    expect(remote!.doc.settings.watchedAliases).toEqual(['sales', 'old'])
+    expect(remote!.doc.settings.aliasReplyLinks).toEqual({ old: 'reply' })
+    expect(storedLinks()).toEqual({ old: 'reply' })
   })
 
   it('asks before replacing the published state when the search fails', async () => {
