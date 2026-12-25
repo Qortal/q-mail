@@ -121,11 +121,28 @@ export const normalizePublishedSettings = (
   return settings;
 };
 
-/** Lower-cased aliases removed on this device this session, and aliases whose reply link was. */
+/**
+ * What was removed on this device this session, lower-cased: aliases, and for
+ * each alias the reply links that were cleared or replaced. Another reply link
+ * set on another device is still accepted.
+ */
 export interface RemovedAliases {
   aliases: Set<string>;
-  links: Set<string>;
+  links: Map<string, Set<string>>;
 }
+
+/** Notes that `alias` no longer has the reply link `previous`, and has `next` (if any) instead. */
+export const noteReplyLinkChange = (
+  removed: RemovedAliases,
+  alias: string,
+  previous: string | undefined,
+  next?: string
+): void => {
+  const values = removed.links.get(alias) || new Set<string>();
+  if (previous) values.add(previous.toLowerCase());
+  if (next) values.delete(next.toLowerCase());
+  removed.links.set(alias, values);
+};
 
 /**
  * Union of watched aliases: the local list first and its spellings kept. An
@@ -169,7 +186,7 @@ export const mergeAliasReplyLinks = (
   Object.entries(normalizeAliasReplyLinks(published)).forEach(
     ([alias, replyAlias]) => {
       if (merged[alias] === replyAlias) return;
-      if (removed?.links.has(alias) || removed?.aliases.has(alias)) return;
+      if (removed?.links.get(alias)?.has(replyAlias.toLowerCase()) || removed?.aliases.has(alias)) return;
       if (merged[alias] !== knownNormalized[alias]) return;
       merged[alias] = replyAlias;
       changed = true;

@@ -81,6 +81,7 @@ import {
   type PublishBaseInput,
   type QMailPublishedSettings,
   type QMailPublishedStateEntry,
+  noteReplyLinkChange,
   type RemovedAliases,
 } from "../../utils/mailStateDocument";
 import {
@@ -1837,7 +1838,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const removedAliasesOf = useCallback((address: string): RemovedAliases => {
     let removed = removedAliasesRef.current.get(address);
     if (!removed) {
-      removed = { aliases: new Set(), links: new Set() };
+      removed = { aliases: new Set(), links: new Map() };
       removedAliasesRef.current.set(address, removed);
     }
     return removed;
@@ -1871,7 +1872,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     if (!normalizedAlias) return;
     const removed = removedAliasesOf(watchedAliasOwnerAddress);
     removed.aliases.add(normalizedAlias);
-    if (aliasReplyLinks[normalizedAlias]) removed.links.add(normalizedAlias);
+    noteReplyLinkChange(removed, normalizedAlias, aliasReplyLinks[normalizedAlias]);
     setWatchedAliases(previous => {
       return previous.filter(
         name => name.trim().toLowerCase() !== normalizedAlias
@@ -1895,8 +1896,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       if (normalizedAliasName === normalizedReplyAlias.toLowerCase()) {
         return false;
       }
-      removedAliasesOf(watchedAliasOwnerAddress).links.delete(
-        normalizedAliasName
+      noteReplyLinkChange(
+        removedAliasesOf(watchedAliasOwnerAddress),
+        normalizedAliasName,
+        aliasReplyLinks[normalizedAliasName],
+        normalizedReplyAlias
       );
       setAliasReplyLinks(previous => ({
         ...previous,
@@ -1904,13 +1908,17 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       }));
       return true;
     },
-    [removedAliasesOf, watchedAliasOwnerAddress]
+    [aliasReplyLinks, removedAliasesOf, watchedAliasOwnerAddress]
   );
 
   const clearLinkedReplyAlias = useCallback((aliasName: string) => {
     const normalizedAliasName = aliasName.trim().toLowerCase();
     if (!normalizedAliasName) return;
-    removedAliasesOf(watchedAliasOwnerAddress).links.add(normalizedAliasName);
+    noteReplyLinkChange(
+      removedAliasesOf(watchedAliasOwnerAddress),
+      normalizedAliasName,
+      aliasReplyLinks[normalizedAliasName]
+    );
     setAliasReplyLinks(previous => {
       if (
         !Object.prototype.hasOwnProperty.call(previous, normalizedAliasName)
@@ -1921,7 +1929,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       delete nextLinks[normalizedAliasName];
       return nextLinks;
     });
-  }, [removedAliasesOf, watchedAliasOwnerAddress]);
+  }, [aliasReplyLinks, removedAliasesOf, watchedAliasOwnerAddress]);
 
   const persistAliasScanCheckpoint = useCallback(
     (ownerAddress: string, checkpoint: AliasScanCheckpoint, seen: string[]) => {

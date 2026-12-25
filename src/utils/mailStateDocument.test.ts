@@ -6,6 +6,8 @@ import {
   buildPublishedMailStateDocument,
   isLocalEntryPublished,
   mergeAliasReplyLinks,
+  noteReplyLinkChange,
+  type RemovedAliases,
   mergePublishedStateEntries,
   mergeRemoteStateIntoPublishBase,
   mergeWatchedAliases,
@@ -307,11 +309,25 @@ describe('mergeRemoteStateIntoPublishBase', () => {
         aliasReplyLinks: { gone: 'x', bob: 'unlinked', new: 'n' },
       },
     }
-    const removedAliases = { aliases: new Set(['gone']), links: new Set(['bob']) }
+    const removedAliases = { aliases: new Set(['gone']), links: new Map([['bob', new Set(['unlinked'])]]) }
     const knownSettings = { watchedAliases: ['bob'], aliasReplyLinks: {} }
     const merged = mergeRemoteStateIntoPublishBase({ ...base, knownSettings, removedAliases }, remote)
     expect(merged.watchedAliases).toEqual(['bob', 'new'])
     expect(merged.aliasReplyLinks).toEqual({ new: 'n' })
+  })
+
+  it('keeps a changed reply link over the old one, and accepts another new one', () => {
+    const removed: RemovedAliases = { aliases: new Set(), links: new Map() }
+    noteReplyLinkChange(removed, 'sales', 'x', 'y')
+    expect(mergeAliasReplyLinks({ sales: 'y' }, { sales: 'x' }, { sales: 'y' }, removed)).toEqual({ sales: 'y' })
+    expect(mergeAliasReplyLinks({ sales: 'y' }, { sales: 'z' }, { sales: 'y' }, removed)).toEqual({ sales: 'z' })
+    // Cleared: the old one stays away, a new one from another device is fine.
+    noteReplyLinkChange(removed, 'sales', 'y')
+    expect(mergeAliasReplyLinks({}, { sales: 'Y' }, {}, removed)).toEqual({})
+    expect(mergeAliasReplyLinks({}, { sales: 'z' }, {}, removed)).toEqual({ sales: 'z' })
+    // Set again: no longer removed.
+    noteReplyLinkChange(removed, 'sales', undefined, 'x')
+    expect(mergeAliasReplyLinks({}, { sales: 'x' }, {}, removed)).toEqual({ sales: 'x' })
   })
 
   it('changes nothing when there is no published document', () => {
