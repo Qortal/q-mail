@@ -45,9 +45,6 @@ export function useConsentSettled(): boolean {
   return settled;
 }
 
-export const TOUR_STATUS_STORAGE_KEY = "tourStatus-qmail";
-export const TOUR_STATUS_DISMISSED = "dismissed";
-
 export interface TourStep {
   id: string;
   title: string;
