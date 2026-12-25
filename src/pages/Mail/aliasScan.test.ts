@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchMock, fetchedUrls, mockQortalAction } from '../../test/setup'
 import { resetSearchCache, searchResources } from '../../utils/qdnSearch'
 import {
@@ -8,6 +8,7 @@ import {
   aliasNamesFromBody,
   aliasScanButtonLabel,
   aliasScanSearchParams,
+  aliasScanStatusText,
   inspectAliasScanCandidate,
   readAliasScanCheckpointFromStorage,
   readAliasScanRetryFromStorage,
@@ -327,6 +328,47 @@ describe('runAliasScanPass (N9)', () => {
     expect(cancelled.stoppedBy).toBe('cancel')
     expect(tries).toBe(cancelAt)
     expect(readAliasScanRetryFromStorage(ADDRESS)).toHaveLength(waiting.length)
+  })
+
+  it('hands over an alias found in the walk before its mail is stored as checked, also while a retry hangs', async () => {
+    buildNetwork(120)
+    const found = network.find(row => row.identifier.includes('qmail_alias_')) as Row
+    const waiting = [0, 1].map(i => ({ name: `n${i}`, identifier: `_mail_qortal_qmail_shop_mail_${i}` }))
+    writeAliasScanRetryToStorage(ADDRESS, waiting)
+    const handedOver: string[] = []
+    let storedFirst = false
+    let hanging = false
+    const statuses: string[] = []
+    const { run } = makeRun({
+      onDiscovered: aliases => {
+        handedOver.push(...aliases)
+        if (aliases.includes('Shop')) {
+          storedFirst = readAliasScanSeenFromStorage(ADDRESS).includes(`${found.name}|${found.identifier}`)
+        }
+      },
+      onProgress: progress => statuses.push(aliasScanStatusText(progress)),
+      inspect: candidate => {
+        if (candidate.name === 'n0') return Promise.resolve({ recipient: 'Retried' })
+        if (candidate.name === 'n1') {
+          hanging = true
+          return new Promise(() => {})
+        }
+        return Promise.resolve(candidate.name === found.name ? { recipient: 'Shop' } : null)
+      },
+    })
+    void run()
+    await vi.waitFor(() => expect(hanging).toBe(true))
+
+    expect(handedOver).toEqual(['Shop', 'Retried'])
+    expect(storedFirst).toBe(false)
+    // The whole walk and the first retry are stored; the hanging one still waits.
+    expect(readAliasScanCheckpointFromStorage(ADDRESS)).toMatchObject({ complete: true, intervals: [{ count: 120 }] })
+    expect(readAliasScanSeenFromStorage(ADDRESS)).toHaveLength(12 + 1)
+    expect(readAliasScanRetryFromStorage(ADDRESS)).toEqual([waiting[1]])
+    expect(statuses.slice(-2)).toEqual([
+      'Trying 2 messages that were not on your node',
+      'Trying 1 message that was not on your node',
+    ])
   })
 
   it('keeps at most ALIAS_SCAN_RETRY_LIMIT messages to retry', async () => {

@@ -22,7 +22,9 @@
  *   so nothing is fetched twice even when intervals are dropped or shift;
  * - a candidate whose data the node did not have goes on a retry list
  *   instead (localStorage, per address, capped), and each run tries some of
- *   those again after the walk.
+ *   those again after the walk;
+ * - aliases found are handed over before the checkpoint that marks their mail
+ *   as checked, so closing the app during a run loses none.
  *
  * Only localStorage changes; nothing is published (data contract §16).
  */
@@ -304,7 +306,17 @@ export interface AliasScanProgress {
   resourcesWalked: number;
   candidatesChecked: number;
   discovered: number;
+  /** Mail of earlier runs still to be tried again in this run; 0 during the walk. */
+  retriesLeft: number;
 }
+
+/** The status line of a running scan. */
+export const aliasScanStatusText = (progress: AliasScanProgress): string =>
+  progress.retriesLeft > 0
+    ? `Trying ${progress.retriesLeft} ${
+        progress.retriesLeft === 1 ? "message that was" : "messages that were"
+      } not on your node`
+    : `Page ${progress.pagesFetched} of ${progress.maxPages}: ${progress.resourcesWalked} resources read, ${progress.candidatesChecked} alias messages checked`;
 
 export interface AliasScanPassOptions {
   checkpoint: AliasScanCheckpoint | null;
@@ -319,7 +331,9 @@ export interface AliasScanPassOptions {
   inspect: (candidate: AliasScanCandidate) => Promise<any | null>;
   isCancelled?: () => boolean;
   onProgress?: (progress: AliasScanProgress) => void;
-  /** Called after each page and at the end with what is safe to store. */
+  /** Called with newly found aliases, once each, before the checkpoint that marks their mail as checked. */
+  onDiscovered?: (aliases: string[]) => void;
+  /** Called after each page, after the walk and after each retry with what is safe to store. */
   onCheckpoint?: (checkpoint: AliasScanCheckpoint, seen: string[], retry: AliasScanRetry[]) => void;
   pageSize?: number;
   maxPages?: number;
@@ -354,6 +368,8 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
   }
   const knownAliases = options.knownAliases ?? new Set<string>();
   const discoveredAliases = new Map<string, string>();
+  let handedOver = 0; // how many of discoveredAliases onDiscovered has had
+  let retriesLeft = 0;
 
   let pagesFetched = 0;
   let resourcesWalked = 0;
@@ -373,6 +389,7 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
     resourcesWalked,
     candidatesChecked,
     discovered: discoveredAliases.size,
+    retriesLeft,
   });
 
   const snapshot = (finished: boolean): AliasScanCheckpoint => {
@@ -391,7 +408,16 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
   const report = () => options.onProgress?.(progress());
   /** The newest ALIAS_SCAN_RETRY_LIMIT entries. */
   const retryList = () => Array.from(retryMap.values()).slice(-ALIAS_SCAN_RETRY_LIMIT);
-  const save = () => options.onCheckpoint?.(snapshot(false), Array.from(seenSet), retryList());
+  const save = (finished = false) => {
+    const found = Array.from(discoveredAliases.values()).slice(handedOver);
+    handedOver = discoveredAliases.size;
+    if (found.length > 0) options.onDiscovered?.(found);
+    const checkpoint = snapshot(finished);
+    const seen = Array.from(seenSet);
+    const retry = retryList();
+    options.onCheckpoint?.(checkpoint, seen, retry);
+    return { checkpoint, seen, retry };
+  };
 
   const check = async (candidate: AliasScanCandidate): Promise<void> => {
     // Off the list first, so another failure puts it at the end.
@@ -489,21 +515,23 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
   }
 
   const finished = stoppedBy === "complete";
+  // Before the retries: each may block for a while, and the app may be closed meanwhile.
+  let saved = save(finished);
   if (stoppedBy !== "cancel") {
+    retriesLeft = dueRetries.length;
     for (const candidate of dueRetries) {
       if (options.isCancelled?.()) {
         stoppedBy = "cancel";
         break;
       }
-      await check(candidate);
       report();
+      await check(candidate);
+      retriesLeft -= 1;
+      saved = save(finished);
     }
+    retriesLeft = 0;
   }
 
-  const checkpoint = snapshot(finished);
-  const seen = Array.from(seenSet);
-  const retry = retryList();
-  options.onCheckpoint?.(checkpoint, seen, retry);
   report();
-  return { ...progress(), checkpoint, seen, retry, discoveredAliases, stoppedBy };
+  return { ...progress(), ...saved, discoveredAliases, stoppedBy };
 }

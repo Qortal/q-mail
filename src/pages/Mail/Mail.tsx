@@ -149,6 +149,7 @@ import {
   ALIAS_SCAN_MAX_PAGES,
   ALIAS_SCAN_SEARCH_TTL_MS,
   aliasScanSearchParams,
+  aliasScanStatusText,
   inspectAliasScanCandidate,
   readAliasScanCheckpointFromStorage,
   readAliasScanRetryFromStorage,
@@ -755,6 +756,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const hasAuthenticatedIdentity = Boolean(user?.name && user?.address);
   const watchedAliasOwnerAddress =
     typeof user?.address === "string" ? user.address.trim() : "";
+  /** The address `watchedAliases` belongs to, for a scan that outlives a sign-in. */
+  const watchedAliasOwnerAddressRef = useRef("");
   const normalizedUserName = (user?.name || "").toLowerCase();
   const normalizedSelectedAlias = (selectedAlias || "").toLowerCase();
   const watchedAliasSet = useMemo(() => {
@@ -1431,6 +1434,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   }, []);
 
   useEffect(() => {
+    watchedAliasOwnerAddressRef.current = watchedAliasOwnerAddress;
     if (!watchedAliasOwnerAddress) {
       setWatchedAliases([]);
       setAliasReplyLinks({});
@@ -1905,6 +1909,32 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     [watchedAliasOwnerAddress]
   );
 
+  /**
+   * Adds aliases a scan found to the watched aliases of the address it ran
+   * for. Storage first, because the scan marks their mail as checked right
+   * after; the list on screen only while that address is still signed in.
+   */
+  const saveDiscoveredAliases = useCallback(
+    (ownerAddress: string, aliases: string[]) => {
+      const addTo = (current: string[]) => {
+        const merged = mergeWatchedAliases(current, aliases);
+        return merged === current
+          ? current
+          : [...merged].sort((a, b) =>
+              a.localeCompare(b, undefined, { sensitivity: "base" })
+            );
+      };
+      writeWatchedAliasesToStorage(
+        ownerAddress,
+        addTo(readWatchedAliasesFromStorage(ownerAddress))
+      );
+      if (ownerAddress === watchedAliasOwnerAddressRef.current) {
+        setWatchedAliases(addTo);
+      }
+    },
+    []
+  );
+
   const cancelAliasScan = useCallback(() => {
     if (!isAliasScanRunning) return;
     aliasScanCancelRequestedRef.current = true;
@@ -1992,10 +2022,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             resourcesWalked: progress.resourcesWalked,
             candidatesChecked: progress.candidatesChecked,
           }));
-          setAliasScanStatusMessage(
-            `Page ${progress.pagesFetched} of ${progress.maxPages}: ${progress.resourcesWalked} resources read, ${progress.candidatesChecked} alias messages checked`
-          );
+          setAliasScanStatusMessage(aliasScanStatusText(progress));
         },
+        onDiscovered: aliases => saveDiscoveredAliases(ownerAddress, aliases),
         onCheckpoint: (nextCheckpoint, seen, retry) =>
           persistAliasScanCheckpoint(ownerAddress, nextCheckpoint, seen, retry),
       });
@@ -2007,24 +2036,10 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         notOnNode: result.retry.length,
       }));
 
-      const newlyDiscoveredAliases = Array.from(result.discoveredAliases.values());
-      if (newlyDiscoveredAliases.length > 0) {
-        setWatchedAliases(previous => {
-          const deduped = new Map<string, string>();
-          [...previous, ...newlyDiscoveredAliases].forEach(aliasName => {
-            const normalizedAlias = aliasName.trim().toLowerCase();
-            if (!normalizedAlias || deduped.has(normalizedAlias)) return;
-            deduped.set(normalizedAlias, aliasName.trim());
-          });
-          return Array.from(deduped.values()).sort((a, b) => {
-            return a.localeCompare(b, undefined, { sensitivity: "base" });
-          });
-        });
-      }
-
+      const discoveredCount = result.discoveredAliases.size;
       const found =
-        newlyDiscoveredAliases.length > 0
-          ? `found ${newlyDiscoveredAliases.length} new ${newlyDiscoveredAliases.length === 1 ? "alias" : "aliases"}`
+        discoveredCount > 0
+          ? `found ${discoveredCount} new ${discoveredCount === 1 ? "alias" : "aliases"}`
           : "no new aliases";
       const completionMessage =
         result.stoppedBy === "cancel"
@@ -2063,6 +2078,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     isAliasScanRunning,
     ownedNameCandidates,
     persistAliasScanCheckpoint,
+    saveDiscoveredAliases,
     watchedAliases,
     watchedAliasOwnerAddress,
   ]);
