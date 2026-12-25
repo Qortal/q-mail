@@ -11,7 +11,7 @@ import { useMailLocalState } from '../../hooks/useMailLocalState'
 import authReducer, { addUser } from '../../state/features/authSlice'
 import blogReducer from '../../state/features/blogSlice'
 import globalReducer from '../../state/features/globalSlice'
-import mailReducer, { archiveIds, markUnread, unarchiveIds } from '../../state/features/mailSlice'
+import mailReducer, { archiveIds, markRead, markUnread, unarchiveIds } from '../../state/features/mailSlice'
 import notificationsReducer from '../../state/features/notificationsSlice'
 import { resetSearchCache } from '../../utils/qdnSearch'
 import { readMailFooter, writeMailFooter } from '../../utils/mailFooter'
@@ -171,6 +171,20 @@ describe('publishing the mail state', () => {
     expect(stateSearches()).toBe(searches + 2)
     expect(stateFetches()).toBe(fetches)
     expect(Object.keys(remote!.doc.archived).sort()).toEqual(['x', 'z'])
+  })
+
+  it('publishes the read marks of alias mail, which is in no loaded inbox', async () => {
+    const { store, sync, publish } = await openWithMorningState()
+    await waitFor(() => expect(sync.current!.hasPendingChanges).toBe(false))
+    act(() => {
+      store.dispatch(markRead({ ids: ['_mail_qortal_qmail_sales_mail_1'] }))
+      store.dispatch(markUnread({ ids: ['_mail_qortal_qmail_sales_mail_2'] }))
+    })
+    expect(sync.current!.hasPendingChanges).toBe(true)
+    await publish()
+    expect(remote!.doc.messages['_mail_qortal_qmail_sales_mail_1']).toMatchObject({ read: true })
+    expect(remote!.doc.messages['_mail_qortal_qmail_sales_mail_2']).toBeUndefined()
+    expect(sync.current!.hasPendingChanges).toBe(false)
   })
 
   it('asks before replacing the published state when the search fails', async () => {

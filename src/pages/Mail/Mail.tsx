@@ -112,7 +112,7 @@ import {
   type PublishedAppearance,
 } from "../../app-shell/AppShellContext";
 import { useHubTheme } from "../../hub-theme";
-import { countUnreadMessages, getMailMessageId, hasThreadHistory } from "../../utils/readState";
+import { countUnreadMessages, getMailMessageId, hasThreadHistory, readIdsFromState } from "../../utils/readState";
 import type { StoredComposeDraft } from "./composeDrafts";
 import { invalidateThreadSearches } from "./threadData";
 import { useThreadUnreadCounts } from "./threadUnread";
@@ -2119,6 +2119,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       messages.forEach(collectFromMessage);
     });
     Object.values(hashMapMailMessages).forEach(collectFromMessage);
+    // Read marks of mail in none of those lists, such as a watched alias's.
+    readIdsFromState(readState).forEach(identifier => {
+      collectedState[identifier] = mergePublishedStateEntries(
+        collectedState[identifier],
+        { read: true }
+      );
+    });
 
     return collectedState;
   }, [combinedAliasInboxMessages, hashMapMailMessages, mailMessages, readState]);
