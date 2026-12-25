@@ -237,16 +237,31 @@ export function buildReplyThreadV2(replyTo: any, service: string): ThreadEntry[]
 const normalize = (value: unknown): string => (typeof value === "string" ? value.trim().toLowerCase() : "");
 
 /**
- * Reply-all recipients: the sender plus everyone in the original `to` / `cc`
- * (additive fields; absent on mail from the original app), minus the current
- * user's own names and minus the sender. The sender is always first.
+ * Who a reply goes to: the sender, or for mail one of our own names sent, its
+ * original To, answered from the name that sent it (`from`). Mail between our
+ * own names goes to its sender, and `from` is null (see replyFromOwnName).
+ */
+export function replyTarget(message: any, ownNames: string[]): { to: string; from: string | null } {
+  const sender = typeof message?.user === "string" ? message.user : "";
+  const from = normalize(sender) ? ownNames.find(name => normalize(name) === normalize(sender)) : undefined;
+  const firstTo = Array.isArray(message?.to) ? message.to[0] : undefined;
+  const originalTo = [firstTo, message?.recipient].find(name => normalize(name));
+  if (!from || !originalTo || ownNames.some(name => normalize(name) === normalize(originalTo))) {
+    return { to: sender, from: null };
+  }
+  return { to: originalTo.trim(), from };
+}
+
+/**
+ * Reply-all recipients: whoever a plain reply goes to (replyTarget) plus
+ * everyone in the original `to` / `cc` (additive fields; absent on mail from
+ * the original app), minus the current user's own names. `to` is always first.
  */
 export function replyAllRecipients(message: any, ownNames: string[]): { to: string; others: string[] } {
   const own = new Set(ownNames.map(normalize).filter(Boolean));
-  const sender = typeof message?.user === "string" ? message.user.trim() : "";
-  const senderNormalized = normalize(sender);
+  const to = replyTarget(message, ownNames).to.trim();
   const seen = new Set<string>();
-  if (senderNormalized) seen.add(senderNormalized);
+  if (to) seen.add(normalize(to));
   const others: string[] = [];
   const consider = (value: unknown) => {
     const candidate = typeof value === "string" ? value.trim() : "";
@@ -257,7 +272,7 @@ export function replyAllRecipients(message: any, ownNames: string[]): { to: stri
   };
   (Array.isArray(message?.to) ? message.to : []).forEach(consider);
   (Array.isArray(message?.cc) ? message.cc : []).forEach(consider);
-  return { to: sender, others };
+  return { to, others };
 }
 
 /**

@@ -14,6 +14,10 @@ import { addUser } from '../../state/features/authSlice'
 import { mockQortalAction } from '../../test/setup'
 import { resetNameCache } from '../../utils/nameCache'
 import { NewMessage } from './NewMessage'
+import { readComposeDrafts, saveComposeDraft } from './composeDrafts'
+
+// jsdom has no layout; Quill asks for the caret's place when it takes focus.
+Range.prototype.getBoundingClientRect = () => new DOMRect()
 
 const address = 'QmeAddress'
 const wait = (ms: number) => act(() => new Promise(resolve => setTimeout(resolve, ms)))
@@ -49,6 +53,23 @@ function renderComposer(props: Record<string, any> = {}) {
   }
 }
 
+const storeDraft = (key: string, fields: Record<string, any>) =>
+  saveComposeDraft(address, key, {
+    draftId: key,
+    fromName: 'me',
+    aliasValue: '',
+    showAlias: false,
+    showBCC: false,
+    bccNames: [],
+    subject: '',
+    value: '',
+    updatedAt: 1,
+    kind: 'mail',
+    ...fields,
+  } as any)
+const drafts = () => readComposeDrafts(address)
+
+const fromField = () => screen.getByRole('combobox', { name: /From/ })
 const toField = () => screen.getByPlaceholderText('Type a name or joined group') as HTMLInputElement
 const subjectField = () => screen.getByPlaceholderText('Subject') as HTMLInputElement
 
@@ -95,5 +116,40 @@ describe('a composer opened with a prefill', () => {
     })
     await waitFor(() => expect(toField().value).toBe('Traders'))
     expect(view.body()).toBe('')
+  })
+})
+
+describe('a reply', () => {
+  const received = { id: 'msg1', user: 'bob', subject: 'Lunch', createdAt: 1_760_000_000_000, textContentV2: '<p>Noon?</p>', to: ['me'], recipient: 'me' }
+
+  it('opened from Drafts keeps the recipient it was saved with', async () => {
+    storeDraft('me::carol::reply:msg1', {
+      toName: 'carol',
+      subject: 'Re: Lunch',
+      value: '<p>Carol, can you answer Bob?</p>',
+      replyTo: { id: 'msg1', user: 'bob' },
+    })
+    const view = renderComposer({
+      replyTo: received,
+      composePrefill: { draftId: 1, draftKey: 'me::carol::reply:msg1', fromName: 'me', toValue: 'carol', toType: 'name' },
+    })
+    await waitFor(() => expect(view.body()).toBe('Carol, can you answer Bob?'))
+    await wait(500)
+    expect(toField().value).toBe('carol')
+    expect(Object.keys(drafts())).toEqual(['me::carol::reply:msg1'])
+  })
+
+  it('to mail one of our names sent goes to its original To, from that name', async () => {
+    renderComposer({ replyTo: { ...received, user: 'work', to: ['bob'], cc: ['carl'], recipient: 'bob' }, replyAll: true })
+    await waitFor(() => expect(toField().value).toBe('bob'))
+    expect(fromField().textContent).toContain('work')
+    expect(await screen.findByText('carl')).toBeTruthy()
+    expect(screen.queryByText('bob')).toBeNull()
+  })
+
+  it('to received mail still goes to the sender', async () => {
+    renderComposer({ replyTo: received })
+    await waitFor(() => expect(toField().value).toBe('bob'))
+    expect(fromField().textContent).toContain('me')
   })
 })

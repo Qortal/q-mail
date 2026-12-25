@@ -69,6 +69,7 @@ import {
   recipientActivityByName,
   replyAllRecipients,
   replyFromOwnName,
+  replyTarget,
   sortNamesByRecency,
   withSubjectPrefix,
 } from "../../utils/mailCompose";
@@ -1055,26 +1056,30 @@ export const NewMessage = ({
   useEffect(() => {
     if (replyTo) {
       setIsOpen(true);
-      const recipient = replyTo?.user || "";
-      setDestinationName(recipient);
-      setSelectedTargetOption(
-        recipient
-          ? {
-              id: `name-reply:${recipient.toLowerCase()}`,
-              label: recipient,
-              normalizedLabel: normalizeValue(recipient),
-              targetType: "name",
-              source: "known-name",
-            }
-          : null
-      );
+      const { to: recipient, from: sentFromOwnName } = replyTarget(replyTo, fromOptions);
+      // A stored draft keeps the To it was saved with.
+      if (!pendingDraftRef.current) {
+        setDestinationName(recipient);
+        setSelectedTargetOption(
+          recipient
+            ? {
+                id: `name-reply:${recipient.toLowerCase()}`,
+                label: recipient,
+                normalizedLabel: normalizeValue(recipient),
+                targetType: "name",
+                source: "known-name",
+              }
+            : null
+        );
+      }
       setReplyPreviewMode("preview");
       const nextSubject = withSubjectPrefix(replyTo?.subject, "Re");
       initialSubjectRef.current = nextSubject;
       // Answer as the name the mail was sent to (mail to POS+ is answered as
-      // POS+, not as the active name). A stored draft keeps its own From.
-      const sentToOwnName = replyFromOwnName(replyTo, fromOptions);
-      if (sentToOwnName && !pendingDraftRef.current) setFromName(sentToOwnName);
+      // POS+, not as the active name), or for mail we sent, as the name that
+      // sent it. A stored draft keeps its own From.
+      const ownName = sentFromOwnName ?? replyFromOwnName(replyTo, fromOptions);
+      if (ownName && !pendingDraftRef.current) setFromName(ownName);
       if (pendingDraftRef.current) {
         // A stored reply draft is being opened: keep its subject and body.
         initialValueRef.current = "";
