@@ -220,6 +220,7 @@ describe('loadEarlierMessage', () => {
     const result = await loadEarlierMessage(ownToLongName, { ownNames: ['Me'] })
     expect(result).toMatchObject({ status: 'loaded', message: { subject: 'Mine', user: 'Me' } })
     expect(qortalCalls('GET_NAME_DATA').map((request) => request.name)).toEqual(['Custom Node on Qorta', 'Me'])
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(1)
   })
 
   it('stops at a node error instead of trying more keys', async () => {

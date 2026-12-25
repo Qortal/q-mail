@@ -286,12 +286,13 @@ export function loadEarlierMessage(reference: EarlierReference, options: LoadEar
 
 async function fetchEarlierMessage(reference: EarlierReference, options: LoadEarlierOptions): Promise<EarlierLoad> {
   let notSentToUs = false;
+  const fetched = {};
   for (const otherUser of decryptCandidates(reference, options.ownNames || [])) {
     const res: any = await fetchAndEvaluateMail(
       { user: reference.name, messageIdentifier: reference.identifier, content: {}, otherUser },
       undefined,
       undefined,
-      { retries: options.retries ?? EARLIER_FETCH_RETRIES, sleep: options.sleep }
+      { retries: options.retries ?? EARLIER_FETCH_RETRIES, sleep: options.sleep, fetched }
     );
     if (res?.deleted || (res?.isValid && isTombstoneMessage(res))) return { status: "deleted" };
     if (res?.isValid) return { status: "loaded", message: res };
