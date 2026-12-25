@@ -1,4 +1,4 @@
-import { createSlice } from '@reduxjs/toolkit'
+import { createSlice, original } from '@reduxjs/toolkit'
 import { RootState } from '../store'
 import {
   withMessagesRead,
@@ -222,14 +222,23 @@ export const mailSlice = createSlice({
       })
     },
     upsertMessages: (state, action) => {
+      // The whole index arrives at once: a scan of the draft per message froze
+      // the page for seconds with thousands of mails.
+      const messages = [...original(state)!.mailMessages]
+      const indexById = new Map<string, number>()
+      messages.forEach((message, index) => {
+        if (!indexById.has(message.id)) indexById.set(message.id, index)
+      })
       action.payload.forEach((message: any) => {
-        const index = state.mailMessages.findIndex((p) => p.id === message.id)
-        if (index !== -1) {
-          state.mailMessages[index] = message
+        const index = indexById.get(message.id)
+        if (index !== undefined) {
+          messages[index] = message
         } else {
-          state.mailMessages.push(message)
+          indexById.set(message.id, messages.length)
+          messages.push(message)
         }
       })
+      state.mailMessages = messages
     },
     upsertFilteredPosts: (state, action) => {
       action.payload.forEach((post: BlogPost) => {
