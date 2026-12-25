@@ -71,6 +71,11 @@ const drafts = () => readComposeDrafts(address)
 
 const fromField = () => screen.getByRole('combobox', { name: /From/ })
 const toField = () => screen.getByPlaceholderText('Type a name or joined group') as HTMLInputElement
+const typeTo = (value: string) => fireEvent.change(toField(), { target: { value } })
+const pickFrom = async (name: string) => {
+  fireEvent.mouseDown(fromField())
+  fireEvent.click(await screen.findByRole('option', { name }))
+}
 const subjectField = () => screen.getByPlaceholderText('Subject') as HTMLInputElement
 
 beforeEach(() => {
@@ -151,5 +156,157 @@ describe('a reply', () => {
     renderComposer({ replyTo: received })
     await waitFor(() => expect(toField().value).toBe('bob'))
     expect(fromField().textContent).toContain('me')
+  })
+})
+
+describe('drafts and the recipient', () => {
+  const aliceDraft = { toName: 'alice', subject: 'Old plans', value: '<p>An old draft to Alice</p>' }
+
+  it('loads the stored draft into an untouched composer', async () => {
+    storeDraft('me::alice', aliceDraft)
+    const view = renderComposer()
+    typeTo('alice')
+    await waitFor(() => expect(view.body()).toBe('An old draft to Alice'))
+    expect(subjectField().value).toBe('Old plans')
+    await wait(500)
+    expect(Object.keys(drafts())).toEqual(['me::alice'])
+  })
+
+  it('keeps a body written before the recipient, next to the draft already stored for them', async () => {
+    storeDraft('me::alice', aliceDraft)
+    const view = renderComposer()
+    view.write('A long new message')
+    typeTo('alice')
+    await wait(500)
+    expect(view.body()).toBe('A long new message')
+    expect(subjectField().value).toBe('')
+    expect(drafts()['me::alice'].value).toBe(aliceDraft.value)
+    const [newKey] = Object.keys(drafts()).filter(key => key !== 'me::alice')
+    expect(drafts()[newKey]).toMatchObject({ toName: 'alice', value: '<p>A long new message</p>' })
+
+    // More text goes to the same new draft, and Discard deletes only that one.
+    view.write('Still: ')
+    await wait(500)
+    expect(Object.keys(drafts()).sort()).toEqual(['me::alice', newKey].sort())
+    expect(drafts()[newKey].value).toContain('Still: A long new message')
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Discard' })).at(-1)!)
+    await waitFor(() => expect(Object.keys(drafts())).toEqual(['me::alice']))
+  })
+
+  it('reopens such a second draft and keeps it under its own key', async () => {
+    storeDraft('me::alice', aliceDraft)
+    storeDraft('me::alice::copy:abc', { toName: 'alice', value: '<p>The other one</p>' })
+    const view = renderComposer({
+      composePrefill: { draftId: 1, draftKey: 'me::alice::copy:abc', fromName: 'me', toValue: 'alice', toType: 'name' },
+    })
+    await waitFor(() => expect(view.body()).toBe('The other one'))
+    view.write('Edited: ')
+    await wait(500)
+    expect(Object.keys(drafts()).sort()).toEqual(['me::alice', 'me::alice::copy:abc'])
+    expect(drafts()['me::alice'].value).toBe(aliceDraft.value)
+    expect(drafts()['me::alice::copy:abc'].value).toContain('Edited: The other one')
+  })
+
+  it('emptying the composer does not delete the other draft for that name', async () => {
+    storeDraft('me::alice', aliceDraft)
+    const view = renderComposer()
+    view.write('Never mind')
+    typeTo('alice')
+    await wait(500)
+    act(() => void view.quill().deleteText(0, view.quill().getLength(), 'user'))
+    await wait(500)
+    expect(Object.keys(drafts())).toEqual(['me::alice'])
+  })
+
+  it('keeps a forward as it is, untouched or not', async () => {
+    storeDraft('me::alice', aliceDraft)
+    const forwardInfo = {
+      message: { id: 'm1', user: 'bob', subject: 'Report', createdAt: 1_760_000_000_000, textContentV2: '<p>The numbers</p>', attachments: [] },
+      to: 'me',
+    }
+    const view = renderComposer({ forwardInfo })
+    await waitFor(() => expect(view.body()).toContain('The numbers'))
+    typeTo('alice')
+    await wait(500)
+    expect(view.body()).toContain('The numbers')
+    expect(subjectField().value).toBe('Fwd: Report')
+    expect(drafts()).toMatchObject({ 'me::alice': { value: aliceDraft.value } })
+    expect(Object.keys(drafts())).toEqual(['me::alice'])
+  })
+
+  it('keeps what is written when From changes to a name with its own draft', async () => {
+    storeDraft('work::alice', { ...aliceDraft, fromName: 'work' })
+    const view = renderComposer()
+    typeTo('alice')
+    view.write('From me')
+    await waitFor(() => expect(Object.keys(drafts())).toContain('me::alice'))
+    await pickFrom('work')
+    await wait(500)
+    expect(view.body()).toBe('From me')
+    expect(drafts()['work::alice'].value).toBe(aliceDraft.value)
+    // The draft moved along with From.
+    expect(drafts()['me::alice']).toBeUndefined()
+    expect(Object.values(drafts()).map(draft => draft.value)).toContain('<p>From me</p>')
+  })
+
+  it('leaves no draft under a half-typed name', async () => {
+    const view = renderComposer()
+    view.write('Hello John')
+    typeTo('jo')
+    await waitFor(() => expect(Object.keys(drafts())).toEqual(['me::jo']))
+    typeTo('john')
+    await waitFor(() => expect(Object.keys(drafts())).toEqual(['me::john']))
+    expect(drafts()['me::john'].value).toBe('<p>Hello John</p>')
+  })
+
+  it('leaves the draft of a name that was only typed through alone', async () => {
+    storeDraft('me::jo', { toName: 'jo', subject: 'For Jo', value: '<p>A draft to Jo</p>' })
+    const written = renderComposer()
+    written.write('Hello John')
+    typeTo('jo')
+    await wait(500)
+    typeTo('john')
+    await wait(500)
+    expect(Object.keys(drafts()).sort()).toEqual(['me::jo', 'me::john'])
+    expect(drafts()['me::jo'].value).toBe('<p>A draft to Jo</p>')
+    written.unmount()
+
+    // Untouched: Jo's draft loads, and goes away again for the next name.
+    const empty = renderComposer()
+    typeTo('jo')
+    await waitFor(() => expect(empty.body()).toBe('A draft to Jo'))
+    await wait(500)
+    typeTo('joan')
+    await wait(500)
+    expect(empty.body()).toBe('')
+    expect(subjectField().value).toBe('')
+    typeTo('john')
+    await waitFor(() => expect(empty.body()).toBe('Hello John'))
+    await wait(500)
+    expect(Object.keys(drafts()).sort()).toEqual(['me::jo', 'me::john'])
+    expect(drafts()['me::jo'].subject).toBe('For Jo')
+  })
+
+  it('does not take the linked reply alias for something the user wrote', async () => {
+    storeDraft('me::alice', { ...aliceDraft, aliasValue: 'shadow', showAlias: true })
+    const view = renderComposer({ requireSenderAlias: true, defaultReplyAlias: 'shadow' })
+    typeTo('ali')
+    await wait(500)
+    expect(Object.keys(drafts())).toEqual(['me::alice'])
+    typeTo('alice')
+    await waitFor(() => expect(view.body()).toBe('An old draft to Alice'))
+  })
+
+  it('picking Compose during a reply leaves the reply draft stored', async () => {
+    const replyTo = { id: 'msg1', user: 'bob', subject: 'Lunch', createdAt: 1_760_000_000_000, textContentV2: '<p>Noon?</p>', to: ['me'], recipient: 'me' }
+    const view = renderComposer({ replyTo })
+    await waitFor(() => expect(toField().value).toBe('bob'))
+    view.write('Yes')
+    await waitFor(() => expect(Object.keys(drafts())).toEqual(['me::bob::reply:msg1']))
+    view.update({ replyTo: null })
+    act(() => void view.quill().deleteText(0, view.quill().getLength(), 'user'))
+    await wait(500)
+    expect(Object.keys(drafts())).toEqual(['me::bob::reply:msg1'])
   })
 })

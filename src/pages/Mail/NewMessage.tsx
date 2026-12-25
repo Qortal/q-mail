@@ -99,7 +99,9 @@ import {
   composeDraftKey,
   createComposeDraftId,
   deleteComposeDraft,
+  extraDraftKey,
   hasComposerContent,
+  isDraftKeyFor,
   readComposeDrafts,
   saveComposeDraft,
   type StoredComposeDraft,
@@ -348,6 +350,9 @@ const stripHtmlTags = (value: string): string => {
   return value.replace(/<[^>]*>/g, " ");
 };
 
+const sameList = (a: unknown[], b: unknown[]): boolean =>
+  a === b || (!a.length && !b.length);
+
 /** Applies a stored draft to the composer fields (not From/To, which pick the key). */
 const draftFieldsOf = (draft: StoredComposeDraft) => ({
   subject: draft.subject || "",
@@ -459,10 +464,29 @@ export const NewMessage = ({
   const hydratedDraftRef = useRef(false);
   // Cc names Reply all filled in by itself (not something the user wrote).
   const initialCcRef = useRef<string[]>([]);
-  // A draft opened from the Drafts mailbox: its stored key (deleted once the
-  // composer saves under a different key) and, while it is being applied, the
-  // draft itself so the reply/forward initialisers do not overwrite it.
-  const openedDraftKeyRef = useRef<string | null>(null);
+  // Where this message is stored as a draft: the key it was opened from,
+  // loaded from or last saved under. A save under another key moves it, so a
+  // half-typed or corrected To leaves no draft behind; a draft stored under
+  // any other key is someone else's and is never overwritten or deleted.
+  const ownDraftKeyRef = useRef<string | null>(null);
+  // What that draft holds, as it was loaded or last saved, to know whether the
+  // composer has changed since. `restore` puts back the untouched composer a
+  // draft was loaded into just because its recipient was typed.
+  const storedContentRef = useRef<{
+    toName: string;
+    subject: string;
+    aliasValue: string;
+    bccNames: NameChip[];
+    ccNames: NameChip[];
+    attachments: any[];
+    restore: (() => void) | null;
+  } | null>(null);
+  // The user changed the body since then.
+  const bodyEditedRef = useRef(false);
+  // The message this composer answers (a change starts another draft).
+  const answeredIdRef = useRef<string | null>(null);
+  // While a draft opened from the Drafts mailbox is being applied: the draft,
+  // so the reply/forward initialisers do not overwrite it.
   const pendingDraftRef = useRef<StoredComposeDraft | null>(null);
   const skipNextDraftHydrationRef = useRef(false);
   // The prefill already applied: a new list of owned names or joined groups
@@ -766,13 +790,12 @@ export const NewMessage = ({
   }, [allowAliasAndBcc, defaultReplyAlias, requireSenderAlias]);
 
   const clearStoredDraft = useCallback(
-    (draftKey?: string | null) => {
+    () => {
       const address = user?.address || "";
       if (!address) return;
-      deleteComposeDraft(address, draftKey);
-      if (draftKey && openedDraftKeyRef.current === draftKey) {
-        openedDraftKeyRef.current = null;
-      }
+      deleteComposeDraft(address, ownDraftKeyRef.current);
+      ownDraftKeyRef.current = null;
+      storedContentRef.current = null;
       setDraftSavedAt(null);
     },
     [user?.address]
@@ -872,6 +895,8 @@ export const NewMessage = ({
     initialSubjectRef.current = "";
     bodyBaselineFrozenRef.current = false;
     hydratedDraftRef.current = false;
+    storedContentRef.current = null;
+    bodyEditedRef.current = false;
     initialCcRef.current = [];
     pendingDraftRef.current = null;
     skipNextDraftHydrationRef.current = false;
@@ -881,8 +906,7 @@ export const NewMessage = ({
   }, [cancelForwardAttachmentJobs]);
 
   const discardComposerDraft = useCallback(() => {
-    clearStoredDraft(activeDraftKey || lastLoadedDraftKeyRef.current);
-    clearStoredDraft(openedDraftKeyRef.current);
+    clearStoredDraft();
     lastLoadedDraftKeyRef.current = null;
     resetComposerDraft();
     setReplyTo(null);
@@ -893,7 +917,6 @@ export const NewMessage = ({
     }
     setIsOpen(false);
   }, [
-    activeDraftKey,
     clearStoredDraft,
     inlineMode,
     onRequestClose,
@@ -946,13 +969,24 @@ export const NewMessage = ({
     setIsFromToName(null);
   }, [isFromToName]);
 
+  // Another message to answer, or none any more ("Compose" picked during a
+  // reply): the draft saved so far stays with the reply it was written for.
+  useEffect(() => {
+    const answeredId = typeof replyTo?.id === "string" ? replyTo.id : null;
+    if (answeredIdRef.current && answeredIdRef.current !== answeredId) {
+      ownDraftKeyRef.current = null;
+      storedContentRef.current = null;
+    }
+    answeredIdRef.current = answeredId;
+  }, [replyTo?.id]);
+
   useEffect(() => {
     if (!composePrefill || appliedPrefillRef.current === composePrefill) return;
     appliedPrefillRef.current = composePrefill;
 
     resetComposerDraft();
     lastLoadedDraftKeyRef.current = null;
-    openedDraftKeyRef.current = null;
+    ownDraftKeyRef.current = null;
     setIsOpen(true);
     setForwardInfo(null);
 
@@ -965,13 +999,19 @@ export const NewMessage = ({
         ? readComposeDrafts(user.address)[composePrefill.draftKey]
         : undefined;
     if (storedDraft) {
-      openedDraftKeyRef.current = composePrefill.draftKey || null;
+      ownDraftKeyRef.current = composePrefill.draftKey || null;
       pendingDraftRef.current = storedDraft;
       skipNextDraftHydrationRef.current = true;
       isHydratingDraftRef.current = true;
       bodyBaselineFrozenRef.current = true;
       hydratedDraftRef.current = true;
       const fields = draftFieldsOf(storedDraft);
+      storedContentRef.current = {
+        ...fields,
+        toName: storedDraft.toName,
+        attachments: [],
+        restore: null,
+      };
       setSubject(fields.subject);
       setValue(fields.value);
       setAliasValue(fields.aliasValue);
@@ -1280,12 +1320,73 @@ export const NewMessage = ({
     return messageBodyLines(replyTo, extractTextFromSlate).join("\n").trim();
   }, [replyTo]);
 
+  // Something the user wrote (not the footer, the Re: subject, a linked reply
+  // alias or Reply all's own Cc names): only that is saved as a draft or
+  // guarded on Discard.
+  const composerHasContent = useCallback(
+    () =>
+      hasComposerContent({
+        subject,
+        initialSubject: initialSubjectRef.current,
+        // Until the user edits it, the body is what the composer put there.
+        value: bodyBaselineFrozenRef.current ? value : initialValueRef.current,
+        initialValue: initialValueRef.current,
+        aliasValue:
+          requireSenderAlias && normalizeValue(aliasValue) === normalizeValue(defaultReplyAlias)
+            ? ""
+            : aliasValue,
+        attachmentCount: attachments.length,
+        bccNames,
+        ccNames,
+        initialCcNames: initialCcRef.current,
+        textOf: stripHtmlTags,
+      }),
+    [aliasValue, attachments.length, bccNames, ccNames, defaultReplyAlias, requireSenderAlias, subject, value]
+  );
+
+  // The composer still holds exactly what its stored draft does.
+  const matchesStoredDraft = useCallback(() => {
+    const stored = storedContentRef.current;
+    return Boolean(
+      stored &&
+        !bodyEditedRef.current &&
+        stored.subject === subject &&
+        stored.aliasValue === aliasValue &&
+        sameList(stored.bccNames, bccNames) &&
+        sameList(stored.ccNames, ccNames) &&
+        sameList(stored.attachments, attachments)
+    );
+  }, [aliasValue, attachments, bccNames, ccNames, subject]);
+
+  // Picking a recipient loads the draft stored for them, into a composer the
+  // user has not written in: what is already there is never replaced.
   useEffect(() => {
-    if (!activeDraftKey || !user?.address) {
+    if (activeDraftKey && activeDraftKey === lastLoadedDraftKeyRef.current) return;
+    const address = user?.address || "";
+    const storedDraft =
+      activeDraftKey && address
+        ? readComposeDrafts(address)[activeDraftKey]
+        : undefined;
+
+    // A draft loaded on the way to another name ("jo" while typing "john"),
+    // and left as it was, goes away again; it stays stored for its own name.
+    const loaded = storedContentRef.current;
+    const toChanged =
+      Boolean(loaded) && normalizeValue(loaded?.toName || "") !== normalizeValue(destinationName);
+    const restore =
+      loaded?.restore && (toChanged || storedDraft) && matchesStoredDraft()
+        ? loaded.restore
+        : null;
+    if (restore) {
+      restore();
+      ownDraftKeyRef.current = null;
+      storedContentRef.current = null;
+    }
+
+    if (!activeDraftKey || !address) {
       lastLoadedDraftKeyRef.current = null;
       return;
     }
-    if (activeDraftKey === lastLoadedDraftKeyRef.current) return;
     lastLoadedDraftKeyRef.current = activeDraftKey;
     if (skipNextDraftHydrationRef.current) {
       // The composer was just filled from a draft opened by key.
@@ -1293,14 +1394,42 @@ export const NewMessage = ({
       return;
     }
 
-    const storedDraft = readComposeDrafts(user.address)[activeDraftKey];
-    if (!storedDraft) return;
+    if (!storedDraft || ownDraftKeyRef.current === activeDraftKey) return;
+    if (!restore && (forwardInfo || composerHasContent())) return;
 
+    const wasBaselineFrozen = bodyBaselineFrozenRef.current;
+    const previousFooter = footerRef.current;
     isHydratingDraftRef.current = true;
     bodyBaselineFrozenRef.current = true;
     hydratedDraftRef.current = true;
     footerRef.current = null;
+    bodyEditedRef.current = false;
     const fields = draftFieldsOf(storedDraft);
+    ownDraftKeyRef.current = activeDraftKey;
+    storedContentRef.current = {
+      ...fields,
+      toName: storedDraft.toName,
+      attachments: [],
+      // A reply's draft belongs to that reply, whoever it is addressed to.
+      restore: replyTo
+        ? null
+        : restore ||
+          (() => {
+            bodyBaselineFrozenRef.current = wasBaselineFrozen;
+            bodyEditedRef.current = false;
+            hydratedDraftRef.current = false;
+            footerRef.current = previousFooter;
+            setSubject(subject);
+            setValue(value);
+            setAliasValue(aliasValue);
+            setShowAlias(showAlias);
+            setShowBCC(showBCC);
+            setBccNames(bccNames);
+            setShowCC(showCC);
+            setCcNames(ccNames);
+            setDraftSavedAt(null);
+          }),
+    };
     setSubject(fields.subject);
     setValue(fields.value);
     setAliasValue(fields.aliasValue);
@@ -1313,91 +1442,97 @@ export const NewMessage = ({
     window.setTimeout(() => {
       isHydratingDraftRef.current = false;
     }, 0);
-  }, [activeDraftKey, user?.address]);
+  }, [
+    activeDraftKey,
+    aliasValue,
+    bccNames,
+    ccNames,
+    composerHasContent,
+    destinationName,
+    forwardInfo,
+    matchesStoredDraft,
+    replyTo,
+    showAlias,
+    showBCC,
+    showCC,
+    subject,
+    user?.address,
+    value,
+  ]);
 
-  // Something the user wrote (not the footer, the Re: subject or Reply all's
-  // own Cc names): only that is saved as a draft or guarded on Discard.
-  const composerHasContent = useCallback(
-    () =>
-      hasComposerContent({
-        subject,
-        initialSubject: initialSubjectRef.current,
-        value,
-        initialValue: initialValueRef.current,
-        aliasValue,
-        attachmentCount: attachments.length,
-        bccNames,
-        ccNames,
-        initialCcNames: initialCcRef.current,
-        textOf: stripHtmlTags,
-      }),
-    [aliasValue, attachments.length, bccNames, ccNames, subject, value]
-  );
-
-  useEffect(() => {
+  const saveDraft = useCallback(() => {
     if (!activeDraftKey || !user?.address || isHydratingDraftRef.current)
       return;
+    const fromNameValue = fromName.trim();
+    const toNameValue =
+      resolvedTarget?.type === "name" ? resolvedTarget.label.trim() : "";
+    if (!fromNameValue || !toNameValue) return;
 
-    const timeout = window.setTimeout(() => {
-      const fromNameValue = fromName.trim();
-      const toNameValue =
-        resolvedTarget?.type === "name" ? resolvedTarget.label.trim() : "";
-      if (!fromNameValue || !toNameValue) return;
+    const ownKey = ownDraftKeyRef.current;
+    const isStoredHere = isDraftKeyFor(ownKey, activeDraftKey);
+    if (isStoredHere && matchesStoredDraft()) return;
+    if (!composerHasContent()) {
+      clearStoredDraft();
+      return;
+    }
 
-      if (!composerHasContent()) {
-        clearStoredDraft(activeDraftKey);
-        return;
-      }
-
-      const updatedAt = Date.now();
-      const draft: StoredComposeDraft = {
-        draftId: createComposeDraftId(fromNameValue, toNameValue, updatedAt),
-        fromName: fromNameValue,
-        toName: toNameValue,
-        subject,
-        value,
-        aliasValue,
-        showAlias,
-        showBCC,
-        bccNames,
-        updatedAt,
-        kind: "mail",
-      };
-      if (ccNames.length) {
-        draft.ccNames = ccNames;
-        draft.showCC = true;
-      }
-      // Additive fields: attachment names only (bytes are never stored), and
-      // which message a reply answers so the Drafts list can reopen it.
-      if (attachments.length) {
-        draft.attachments = attachments.map(item => ({
-          name: item?.file?.name || "attachment",
-          size: Number(item?.file?.size || 0),
-          type: item?.file?.type || null,
-        }));
-      }
-      if (replyTo?.id) {
-        draft.replyTo = {
-          id: replyTo.id,
-          user: replyTo.user,
-          subject: replyTo.subject,
-          createdAt: replyTo.createdAt,
-        };
-        if (replyAll) draft.replyAll = true;
-      }
-      saveComposeDraft(user.address, activeDraftKey, draft);
-      setDraftSavedAt(updatedAt);
-      // Opened under another key (e.g. a reply draft whose message is no
-      // longer in memory): the old entry would otherwise linger as a duplicate.
-      if (openedDraftKeyRef.current && openedDraftKeyRef.current !== activeDraftKey) {
-        deleteComposeDraft(user.address, openedDraftKeyRef.current);
-        openedDraftKeyRef.current = null;
-      }
-    }, 350);
-
-    return () => {
-      window.clearTimeout(timeout);
+    const updatedAt = Date.now();
+    const draft: StoredComposeDraft = {
+      draftId: createComposeDraftId(fromNameValue, toNameValue, updatedAt),
+      fromName: fromNameValue,
+      toName: toNameValue,
+      subject,
+      value,
+      aliasValue,
+      showAlias,
+      showBCC,
+      bccNames,
+      updatedAt,
+      kind: "mail",
     };
+    if (ccNames.length) {
+      draft.ccNames = ccNames;
+      draft.showCC = true;
+    }
+    // Additive fields: attachment names only (bytes are never stored), and
+    // which message a reply answers so the Drafts list can reopen it.
+    if (attachments.length) {
+      draft.attachments = attachments.map(item => ({
+        name: item?.file?.name || "attachment",
+        size: Number(item?.file?.size || 0),
+        type: item?.file?.type || null,
+      }));
+    }
+    if (replyTo?.id) {
+      draft.replyTo = {
+        id: replyTo.id,
+        user: replyTo.user,
+        subject: replyTo.subject,
+        createdAt: replyTo.createdAt,
+      };
+      if (replyAll) draft.replyAll = true;
+    }
+    // Another draft may already be stored for this recipient: keep both.
+    const saveKey =
+      isStoredHere && ownKey
+        ? ownKey
+        : readComposeDrafts(user.address)[activeDraftKey]
+        ? extraDraftKey(activeDraftKey, uid())
+        : activeDraftKey;
+    saveComposeDraft(user.address, saveKey, draft);
+    if (ownKey && ownKey !== saveKey) deleteComposeDraft(user.address, ownKey);
+    ownDraftKeyRef.current = saveKey;
+    storedContentRef.current = {
+      toName: toNameValue,
+      subject,
+      aliasValue,
+      bccNames,
+      ccNames,
+      attachments,
+      restore: null,
+    };
+    bodyEditedRef.current = false;
+    setDraftSavedAt(updatedAt);
   }, [
     activeDraftKey,
     aliasValue,
@@ -1407,6 +1542,7 @@ export const NewMessage = ({
     clearStoredDraft,
     composerHasContent,
     fromName,
+    matchesStoredDraft,
     replyAll,
     replyTo,
     resolvedTarget,
@@ -1416,6 +1552,15 @@ export const NewMessage = ({
     user?.address,
     value,
   ]);
+
+  useEffect(() => {
+    if (!activeDraftKey || !user?.address || isHydratingDraftRef.current)
+      return;
+    const timeout = window.setTimeout(saveDraft, 350);
+    return () => {
+      window.clearTimeout(timeout);
+    };
+  }, [activeDraftKey, saveDraft, user?.address]);
 
   const replyPreviewText = useMemo(() => {
     if (!replyBodyText) return "- no message body -";
@@ -1826,8 +1971,7 @@ export const NewMessage = ({
     if (threadPublishResult) {
       onThreadPublished?.(threadPublishResult);
     }
-    clearStoredDraft(activeDraftKey);
-    clearStoredDraft(openedDraftKeyRef.current);
+    clearStoredDraft();
     setIsOpenMultiplePublish(false);
     setPublishes(null);
     setPendingPublishType("mail");
@@ -1835,7 +1979,6 @@ export const NewMessage = ({
     setComposeError(null);
     closeModal();
   }, [
-    activeDraftKey,
     clearStoredDraft,
     closeModal,
     dispatch,
@@ -2750,6 +2893,7 @@ export const NewMessage = ({
               setInlineContent={(val: string, source?: string) => {
                 if (source === "user") {
                   bodyBaselineFrozenRef.current = true;
+                  bodyEditedRef.current = true;
                 } else if (!bodyBaselineFrozenRef.current) {
                   // Quill's own rewrite of the starting content.
                   initialValueRef.current = val;
@@ -3018,8 +3162,7 @@ export const NewMessage = ({
                 alertType: "success",
               })
             );
-            clearStoredDraft(activeDraftKey);
-            clearStoredDraft(openedDraftKeyRef.current);
+            clearStoredDraft();
             setIsOpenMultiplePublish(false);
             setPublishes(null);
             setPendingPublishType("mail");

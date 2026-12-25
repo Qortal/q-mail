@@ -4,8 +4,10 @@ import {
   composeDraftKey,
   deleteComposeDraft,
   draftSnippet,
+  extraDraftKey,
   getComposeDraftsStorageKey,
   hasComposerContent,
+  isDraftKeyFor,
   listComposeDrafts,
   readComposeDrafts,
   saveComposeDraft,
@@ -54,6 +56,18 @@ describe('composeDrafts storage', () => {
     expect(composeDraftKey('Me', 'You', null, true)).toBe('me::you')
     expect(threadDraftKey(12, null)).toBe('thread::12::new')
     expect(threadDraftKey('12', 'qortal_qmail_thread_group12_tok')).toBe('thread::12::qortal_qmail_thread_group12_tok')
+  })
+
+  it('one more draft for the same key has its own, and still knows the reply it answers', () => {
+    const reply = composeDraftKey('Me', 'You', 'abc', true)
+    const extra = extraDraftKey(reply, 'x1')
+    expect(extra).toBe('me::you::replyall:abc::copy:x1')
+    expect(isDraftKeyFor(extra, reply)).toBe(true)
+    expect(isDraftKeyFor(reply, reply)).toBe(true)
+    expect(isDraftKeyFor(extra, 'me::you')).toBe(false)
+    expect(isDraftKeyFor(null, reply)).toBe(false)
+    localStorage.setItem('qmail_compose_drafts_QADDR', JSON.stringify({ [extra]: base }))
+    expect(readComposeDrafts(address)[extra]).toMatchObject({ replyTo: { id: 'abc', user: 'You' }, replyAll: true })
   })
 
   it('round-trips the additive fields and strips unknown ones', () => {

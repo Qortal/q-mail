@@ -4,7 +4,8 @@
  * Storage key and shape are the original app's: `qmail_compose_drafts_<address>`
  * holds `{ [draftKey]: StoredComposeDraft }`, keyed `"<from>::<to>"` for a new
  * mail. Everything added here is additive: a reply draft gets its own key
- * (`…::reply:<id>`, and `…::replyall:<id>` for Reply all), a thread post `thread::<groupId>::<threadId|new>`, and
+ * (`…::reply:<id>`, and `…::replyall:<id>` for Reply all), a second draft for
+ * the same key `<key>::copy:<token>`, a thread post `thread::<groupId>::<threadId|new>`, and
  * the optional fields below. Readers that know only the old fields keep
  * working; the sanitiser keeps unknown keys out and known ones typed.
  */
@@ -76,6 +77,16 @@ export const composeDraftKey = (
   if (!replyToId) return base;
   return `${base}::${replyAll ? "replyall" : "reply"}:${replyToId}`;
 };
+
+/**
+ * The key for one more draft where `key` already holds another one, so a mail
+ * written before its recipient was picked never overwrites that draft.
+ */
+export const extraDraftKey = (key: string, token: string): string => `${key}::copy:${token}`;
+
+/** Whether `candidate` is `key` itself or one more draft for it (extraDraftKey). */
+export const isDraftKeyFor = (candidate: string | null, key: string): boolean =>
+  candidate === key || Boolean(candidate?.startsWith(`${key}::copy:`));
 
 export const threadDraftKey = (groupId: string | number, threadId?: string | null): string =>
   `thread::${String(groupId).trim()}::${threadId ? String(threadId).trim() : "new"}`;
@@ -170,7 +181,7 @@ export function sanitizeComposeDraft(value: unknown): StoredComposeDraft | null 
 }
 
 const THREAD_KEY_PATTERN = /^thread::(\d+)::(new|qortal_qmail_thread_group\S+)$/;
-const REPLY_KEY_PATTERN = /::reply(all)?:(.+)$/;
+const REPLY_KEY_PATTERN = /::reply(all)?:(.+?)(?:::copy:[^:]+)?$/;
 
 /**
  * The original Q-Mail rewrites every entry of the shared map with only its
