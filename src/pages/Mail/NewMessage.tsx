@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -111,6 +112,7 @@ import {
   type AttachmentFetchProgress,
   type AttachmentReference,
 } from "../../utils/attachmentBytes";
+import type { ComposerCloseGuard } from "./useComposerCloseGuard";
 import { getGroupPublicKeys } from "../../utils/groupMembersCache";
 import { fetchingLabel } from "../../layout/states";
 
@@ -290,6 +292,8 @@ interface NewMessageProps {
   forwardInfo: ForwardInfo | string | null;
   inlineMode?: boolean;
   onRequestClose?: () => void;
+  /** Lets the page ask before it closes the composer (useComposerCloseGuard). */
+  closeGuardRef?: React.Ref<ComposerCloseGuard>;
   ownedNames?: string[];
   joinedGroups?: JoinedGroupOption[];
   /**
@@ -378,6 +382,7 @@ export const NewMessage = ({
   forwardInfo,
   inlineMode = false,
   onRequestClose,
+  closeGuardRef,
   ownedNames = NO_NAMES,
   joinedGroups = NO_GROUPS,
   offerGroups = true,
@@ -1324,7 +1329,7 @@ export const NewMessage = ({
   // alias or Reply all's own Cc names): only that is saved as a draft or
   // guarded on Discard.
   const composerHasContent = useCallback(
-    () =>
+    (attachmentCount = attachments.length) =>
       hasComposerContent({
         subject,
         initialSubject: initialSubjectRef.current,
@@ -1335,7 +1340,7 @@ export const NewMessage = ({
           requireSenderAlias && normalizeValue(aliasValue) === normalizeValue(defaultReplyAlias)
             ? ""
             : aliasValue,
-        attachmentCount: attachments.length,
+        attachmentCount,
         bccNames,
         ccNames,
         initialCcNames: initialCcRef.current,
@@ -2001,6 +2006,24 @@ export const NewMessage = ({
     setComposeError(null);
     discardComposerDraft();
   };
+
+  useImperativeHandle(closeGuardRef, () => ({
+    wouldLoseText: () => {
+      if (activeDraftKey) {
+        // Also what was typed in the last moments, before the save was due.
+        saveDraft();
+        return false;
+      }
+      // A forward's own files are attached again when it is forwarded again.
+      const addedFiles = attachments.filter(item => !item?.forwardKey).length;
+      return composerHasContent(addedFiles) && !matchesStoredDraft();
+    },
+    confirmDiscard: async () => {
+      const confirmed = await showDiscardModal();
+      if (confirmed) clearStoredDraft();
+      return confirmed;
+    },
+  }));
 
   const handleComposerKeyDown = (event: React.KeyboardEvent) => {
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {

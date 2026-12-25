@@ -146,6 +146,7 @@ import { ReaderErrorBoundary } from "./ReaderErrorBoundary";
 import { TOUR_STATUS_DISMISSED, TOUR_STATUS_STORAGE_KEY } from "./MailTour";
 import { useKeyboardShortcuts, type ShortcutAction } from "../../hooks/useKeyboardShortcuts";
 import { usePhoneBackClose } from "../../layout/usePhoneBackClose";
+import { useComposerCloseGuard, useComposerSecondEntryBack } from "./useComposerCloseGuard";
 import { errorMessage, isHubDecline } from "../../utils/hubErrors";
 import {
   ALIAS_SCAN_MAX_PAGES,
@@ -608,6 +609,12 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const [isThreadsSectionExpanded, setIsThreadsSectionExpanded] =
     useState(false);
   const [composePrefill, setComposePrefill] = useState<any>(null);
+  const {
+    closeGuardRef: composerCloseGuardRef,
+    backKey: composerBackKey,
+    closeComposer,
+    closeComposerOnBack,
+  } = useComposerCloseGuard();
   const [composeReturnView, setComposeReturnView] =
     useState<ComposeReturnView>("inbox");
   const [composeReturnGroupId, setComposeReturnGroupId] = useState<
@@ -2566,7 +2573,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     unreadCounts,
     user?.name,
   ]);
-  const onSelectSidebarItem = useCallback(
+  const selectSidebarItem = useCallback(
     (itemId: string) => {
       const closeSidebarIfTransient = () => {
         setRailOpen(false);
@@ -2756,6 +2763,23 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       selectedAliasInboxName,
     ]
   );
+  // Another mailbox takes the composer's place: ask first when that loses text.
+  const onSelectSidebarItem = useCallback(
+    (itemId: string) => {
+      const closesComposer =
+        activeMailboxItem === "compose" &&
+        itemId !== "compose" &&
+        itemId !== ALIAS_COMPOSE_ITEM_ID &&
+        itemId !== PUBLISH_STATE_ITEM_ID;
+      if (!closesComposer) {
+        selectSidebarItem(itemId);
+        return;
+      }
+      setRailOpen(false);
+      closeComposer(() => selectSidebarItem(itemId));
+    },
+    [activeMailboxItem, closeComposer, selectSidebarItem]
+  );
 
   useEffect(() => {
     hasReadPublishedStateRef.current = false;
@@ -2926,6 +2950,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     selectedAliasInboxName,
   ]);
 
+  // The composer's back arrow and Esc. After a send or Discard it closes
+  // through handleComposerClose, without a question.
+  const requestComposerClose = useCallback(
+    () => closeComposer(handleComposerClose),
+    [closeComposer, handleComposerClose]
+  );
+
   const isDesktopLayout = layoutMode === "desktop";
   const isReadingOpen = Boolean(isOpen && message);
   const isComposeView = activeMailboxItem === "compose";
@@ -3008,7 +3039,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       },
       close: () => {
         if (shortcutsHelpOpen) setShortcutsHelpOpen(false);
-        else if (isComposeView) handleComposerClose();
+        else if (isComposeView) requestComposerClose();
         else if (isReadingOpen) closeOpenMessage();
         else return false;
       },
@@ -3438,7 +3469,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const phoneSubPaneKey = !isOnePane
     ? null
     : isComposeView
-    ? "compose"
+    ? composerBackKey
     : isThreadReadingOpen
     ? "thread"
     : isReadingOpen
@@ -3454,7 +3485,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     enabled: isOnePane,
     activeKey: phoneSubPaneKey,
     onBack: () => {
-      if (phoneSubPaneKey === "compose") handleComposerClose();
+      if (isComposeView) closeComposerOnBack(handleComposerClose);
       else if (phoneSubPaneKey === "thread") setCurrentThread(null);
       else if (phoneSubPaneKey === "message") closeOpenMessage();
       else if (phoneSubPaneKey === "opening") onOk(undefined);
@@ -3468,6 +3499,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       }
     },
   });
+  useComposerSecondEntryBack(isOnePane && isComposeView ? composerBackKey : null, () =>
+    closeComposerOnBack(handleComposerClose)
+  );
 
   // ---- wide views (take the place of list + reading) -----------------------
   let wide: React.ReactNode | null = null;
@@ -3487,7 +3521,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         <PaneHeader
           title={composeTitle}
           subtitle={asName(composeRecipientAlias)}
-          onBack={handleComposerClose}
+          onBack={requestComposerClose}
           backLabel="Close composer"
         />
         <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
@@ -3512,6 +3546,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             openedMessagesById={hashMapMailMessages}
             composePrefill={composePrefill}
             onRequestClose={handleComposerClose}
+            closeGuardRef={composerCloseGuardRef}
           />
           </React.Suspense>
         </Box>
