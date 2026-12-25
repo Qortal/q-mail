@@ -62,7 +62,7 @@ New data is additive, and 3.2.1 ignores all of it:
 - `qmail_state_v1` gains top-level `archived` (archived message ids) and `settings` (theme, text size, watched aliases, alias reply links, footer);
 - a reply's `generalData.threadV2` holds `{ reference: { identifier, name, service } }` entries without `data`, the newest 10. Q-Mail 3.2.1 skips entries without `data`, so it opens these replies without their earlier messages.
 
-In the browser, 3.2.1's storage keys keep their shapes (`qmail_persistance_*`, `qmail_compose_drafts_*`, the alias keys). New ones include `qmail_read_state_*`, `qmail_archived_*`, `qmail_unarchived_*`, `qmail-general-consent` and `qmail-ui-theme`.
+In the browser, 3.2.1's storage keys keep their shapes (`qmail_persistance_*`, `qmail_compose_drafts_*`, the alias keys). New ones include `qmail_read_state_*`, `qmail_archived_*`, `qmail_unarchived_*`, `qmail_alias_scan_retry_*`, `qmail_conversation_view_*`, `qmail-general-consent` and `qmail-ui-theme`.
 
 ## Notes for maintainers
 
