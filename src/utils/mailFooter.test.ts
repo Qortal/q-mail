@@ -67,6 +67,18 @@ describe('mail footer storage', () => {
     expect(readMailFooter(address)).toEqual({ default: 'Mine', byName: {}, inReplies: true })
   })
 
+  it('takes a newer published footer only while this device still has the one last in sync', () => {
+    const known = { default: 'Old', byName: { Bob: 'Bob' }, inReplies: true }
+    const published = { default: 'New', byName: {}, inReplies: true }
+    writeMailFooter(address, { ...known, byName: { Bob: 'Bobby' } })
+    expect(applyPublishedFooter(address, published, known)).toBe(false)
+    writeMailFooter(address, emptyMailFooter())
+    expect(applyPublishedFooter(address, published, known)).toBe(false)
+    writeMailFooter(address, known)
+    expect(applyPublishedFooter(address, published, known)).toBe(true)
+    expect(readMailFooter(address)).toEqual(published)
+  })
+
   it('keeps a cleared footer cleared: the published one does not come back', () => {
     const published = { default: 'From QDN', byName: { Bob: 'Bob' }, inReplies: true }
     writeMailFooter(address, { default: 'Mine', byName: {}, inReplies: true })
