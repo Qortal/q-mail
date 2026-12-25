@@ -262,6 +262,19 @@ describe('mergeRemoteStateIntoPublishBase', () => {
     expect(Object.keys(document.archived!)).toEqual(['b1', 'a1'])
   })
 
+  it('keeps mail this device moved back to the inbox out of the merged archive', () => {
+    const remote = {
+      messages: {},
+      archived: { back: { at: 10 }, later: { at: 30 } },
+      settings: null,
+    }
+    const unarchived = { back: { at: 20 }, later: { at: 20 } }
+    expect(mergeRemoteStateIntoPublishBase({ ...base, unarchived }, remote).archived).toEqual({
+      b1: { at: 50 },
+      later: { at: 30 },
+    })
+  })
+
   it('changes nothing when there is no published document', () => {
     expect(mergeRemoteStateIntoPublishBase(base, null)).toBe(base)
   })

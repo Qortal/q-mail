@@ -299,6 +299,8 @@ export interface PublishBaseInput {
   /** What was loaded or published this session (empty when nothing was). */
   publishedEntries: Record<string, QMailPublishedStateEntry>;
   archived: ArchivedMap;
+  /** Mail moved back to the inbox on this device (archiveState.ts). */
+  unarchived?: ArchivedMap;
   watchedAliases: string[];
   aliasReplyLinks: Record<string, string>;
 }
@@ -324,8 +326,13 @@ export const mergeRemoteStateIntoPublishBase = (
     );
   });
   return {
+    ...base,
     publishedEntries,
-    archived: withPublishedArchived(base.archived, remote.archived),
+    archived: withPublishedArchived(
+      base.archived,
+      remote.archived,
+      base.unarchived
+    ),
     watchedAliases: mergeWatchedAliases(
       base.watchedAliases,
       remote.settings?.watchedAliases || []

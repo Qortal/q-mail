@@ -8,7 +8,9 @@ import {
 } from "../utils/readState";
 import {
   readArchivedFromStorage,
+  readUnarchivedFromStorage,
   writeArchivedToStorage,
+  writeUnarchivedToStorage,
 } from "../utils/archiveState";
 
 /**
@@ -26,6 +28,7 @@ export function useMailLocalState(address?: string | null): void {
     (state: RootState) => state.mail.readStateAddress
   );
   const archived = useSelector((state: RootState) => state.mail.archived);
+  const unarchived = useSelector((state: RootState) => state.mail.unarchived);
   const archivedAddress = useSelector(
     (state: RootState) => state.mail.archivedAddress
   );
@@ -45,6 +48,9 @@ export function useMailLocalState(address?: string | null): void {
         entries: normalizedAddress
           ? readArchivedFromStorage(normalizedAddress)
           : {},
+        unarchived: normalizedAddress
+          ? readUnarchivedFromStorage(normalizedAddress)
+          : {},
       })
     );
   }, [dispatch, normalizedAddress]);
@@ -58,4 +64,9 @@ export function useMailLocalState(address?: string | null): void {
     if (!normalizedAddress || archivedAddress !== normalizedAddress) return;
     writeArchivedToStorage(normalizedAddress, archived);
   }, [archived, archivedAddress, normalizedAddress]);
+
+  useEffect(() => {
+    if (!normalizedAddress || archivedAddress !== normalizedAddress) return;
+    writeUnarchivedToStorage(normalizedAddress, unarchived);
+  }, [archivedAddress, normalizedAddress, unarchived]);
 }

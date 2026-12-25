@@ -78,6 +78,7 @@ import {
   mergePublishedStateEntries,
   mergeRemoteStateIntoPublishBase,
   type ParsedPublishedState,
+  type PublishBaseInput,
   type QMailPublishedStateEntry,
 } from "../../utils/mailStateDocument";
 import {
@@ -695,6 +696,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   );
   const readState = useSelector((state: RootState) => state.mail.readState);
   const archived = useSelector((state: RootState) => state.mail.archived);
+  const unarchived = useSelector((state: RootState) => state.mail.unarchived);
   // Appearance from the last loaded or published document (never auto-applied).
   const [publishedAppearance, setPublishedAppearance] =
     useState<PublishedAppearance | null>(null);
@@ -2193,9 +2195,10 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     if (!user?.name || !user?.address) return;
     try {
       setIsPublishingMailState(true);
-      let base = {
+      let base: PublishBaseInput = {
         publishedEntries: publishedMailStateById,
         archived,
+        unarchived,
         watchedAliases,
         aliasReplyLinks,
       };
@@ -2314,6 +2317,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     publishedMailStateById,
     textSize,
     uiTheme,
+    unarchived,
     user?.address,
     user?.name,
     watchedAliases,
