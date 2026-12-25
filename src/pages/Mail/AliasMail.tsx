@@ -148,7 +148,7 @@ export const AliasMail = ({
   usePolling(
     async () => {
       if (!enabled) return;
-      const recent = await fetchRecentInboxMessagesForOwnedName(alias, address);
+      const recent = await fetchRecentInboxMessagesForOwnedName(alias, address, rowsRef.current);
       const merged = mergeNewRows(rowsRef.current, recent);
       if (merged === rowsRef.current) return false;
       setRows(merged);

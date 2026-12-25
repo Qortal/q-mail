@@ -503,6 +503,38 @@ export const ownedNamesWithAddressMail = async (
   }
 };
 
+/**
+ * Which of these owned names (without mail so far) got by-address mail lately:
+ * one search of the newest 20 for the address, for the poll.
+ */
+export const ownedNamesWithRecentMail = async (
+  names: string[],
+  ownerAddress: string
+): Promise<string[]> => {
+  const suffix = typeof ownerAddress === "string" ? ownerAddress.trim().slice(-6) : "";
+  if (!suffix || !names.length) return [];
+  try {
+    const rows = await searchResources(
+      {
+        mode: "ALL",
+        service: MAIL_SERVICE_TYPE,
+        query: `_${suffix}_mail_`,
+        limit: 20,
+        includemetadata: "false",
+        reverse: "true",
+        excludeblocked: "true",
+      },
+      { ttlMs: 0 }
+    );
+    return names.filter(name => {
+      const byAddress = getOwnedNameInboxQueries(name, ownerAddress)[0];
+      return rows.some(item => typeof item?.identifier === "string" && byAddress?.matches(item.identifier));
+    });
+  } catch {
+    return [];
+  }
+};
+
 /** A thread header's group id: `qortal_qmail_thread_group<id>_<token>`. */
 const THREAD_HEADER_GROUP = /^qortal_qmail_thread_group(\d+)_/;
 
@@ -712,38 +744,74 @@ export const fetchInboxMessagesForOwnedName = async (
  */
 export const RECENT_SEARCH_TTL_MS = 5000;
 
+/** Polls look at this many of the newest mails. */
+const POLL_LIMIT = 20;
+/** Behind a full page of new mail, older pages of this size follow, up to this many. */
+const POLL_CATCH_UP_LIMIT = 200;
+const POLL_CATCH_UP_PAGES = 10;
+
 /**
- * The newest (up to 20 per query) inbox messages for an owned name, for the
- * poll. Goes to the node after RECENT_SEARCH_TTL_MS and merges with an
- * identical search in flight.
+ * A new-mail poll: one search for the newest 20. When all of those are new
+ * (Q-Mail was in the background for days, a mailing went out), there can be
+ * more behind them, so it reads on to the first mail already known. Before,
+ * those only showed after a restart. Throws when a page can't be read: with
+ * only the newest page added, the gap behind it would not be noticed again.
+ */
+export const searchNewMail = async (
+  params: Record<string, string | boolean>,
+  isInboxRow: (item: any) => boolean,
+  known: ReadonlySet<unknown>,
+  options?: SearchOptions
+): Promise<any[]> => {
+  const rows = await searchResources({ ...params, limit: POLL_LIMIT }, options);
+  if (!known.size || rows.length < POLL_LIMIT) return rows;
+  const reachesKnownMail = (page: any[]): boolean => {
+    const mail = page.filter(isInboxRow);
+    return !mail.length || mail.some(item => known.has(item?.identifier));
+  };
+  const found = [...rows];
+  let page = rows;
+  for (let count = 0; count < POLL_CATCH_UP_PAGES && !reachesKnownMail(page); count += 1) {
+    page = await searchResources({ ...params, limit: POLL_CATCH_UP_LIMIT, offset: found.length }, options);
+    found.push(...page);
+    if (page.length < POLL_CATCH_UP_LIMIT) break;
+  }
+  return found;
+};
+
+/**
+ * The newest inbox messages for an owned name (20 per query, more when none
+ * of them is in `known`), for the poll. Goes to the node after
+ * RECENT_SEARCH_TTL_MS and merges with an identical search in flight.
  */
 export const fetchRecentInboxMessagesForOwnedName = async (
   name: string,
-  ownerAddress: string
+  ownerAddress: string,
+  known: ReadonlyArray<{ id?: string }> = []
 ): Promise<MailListRow[]> => {
   const queries = getOwnedNameInboxQueries(name, ownerAddress);
   if (!queries.length) return [];
 
   const allResources: any[] = [];
+  const knownIds = new Set(known.map(row => row?.id).filter(Boolean));
   for (const queryConfig of queries) {
-    const params = new URLSearchParams({
-      mode: "ALL",
-      service: MAIL_SERVICE_TYPE,
-      query: queryConfig.query,
-      limit: "20",
-      includemetadata: "true",
-      reverse: "true",
-      excludeblocked: "true",
-    });
+    const isInboxRow = (item: any): boolean =>
+      typeof item?.identifier === "string" && Boolean(item.identifier) && queryConfig.matches(item.identifier);
     try {
-      const responseData = await searchResources(params, { ttlMs: RECENT_SEARCH_TTL_MS });
-      allResources.push(
-        ...responseData.filter((item: any) => {
-          const identifier =
-            typeof item?.identifier === "string" ? item.identifier : "";
-          return Boolean(identifier) && queryConfig.matches(identifier);
-        })
+      const responseData = await searchNewMail(
+        {
+          mode: "ALL",
+          service: MAIL_SERVICE_TYPE,
+          query: queryConfig.query,
+          includemetadata: "true",
+          reverse: "true",
+          excludeblocked: "true",
+        },
+        isInboxRow,
+        knownIds,
+        { ttlMs: RECENT_SEARCH_TTL_MS }
       );
+      allResources.push(...responseData.filter(isInboxRow));
     } catch {
       // A failed poll just means "nothing new this tick".
     }

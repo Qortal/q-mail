@@ -100,6 +100,7 @@ import {
   hasAliasFormInboxMail,
   mapWithConcurrency,
   ownedNamesWithAddressMail,
+  ownedNamesWithRecentMail,
   ownedNamesWithSentMail,
   mergeNewRows,
   withoutDeletedRows,
@@ -581,6 +582,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     stoppedAtCap: false,
   });
   const [ownedInboxNames, setOwnedInboxNames] = useState<string[]>([]);
+  /** Raised by the poll to load the names whose first load failed. */
+  const [inboxNamesRetry, setInboxNamesRetry] = useState(0);
   const [ownedSentNames, setOwnedSentNames] = useState<string[]>([]);
   const [run, setRun] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
@@ -1162,14 +1165,40 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       const namesToPoll = combinedAliasInboxNames.filter(name => {
         return Boolean(combinedAliasInboxMessagesRef.current[name]);
       });
-      const [primaryNewCount, ...secondaryResults] = await Promise.all([
+      // Names without mail so far: their first mail adds them to the inbox.
+      const listedNames = new Set(
+        [user.name, ...ownedInboxNames].map(name => name.toLowerCase())
+      );
+      const namesWithoutMail = ownedNameCandidates.filter(
+        name => !listedNames.has(name.toLowerCase())
+      );
+      // A name whose index failed to load is tried again.
+      if (
+        fetchedInboxNamesRef.current.address === address &&
+        combinedAliasInboxNames.some(name => !fetchedInboxNamesRef.current.names.has(name))
+      ) {
+        setInboxNamesRetry(count => count + 1);
+      }
+      const [primaryNewCount, namesWithFirstMail, ...secondaryResults] = await Promise.all([
         checkNewMessages(user.name, address),
+        ownedNamesWithRecentMail(namesWithoutMail, address),
         ...namesToPoll.map(async name => {
-          const rows = await fetchRecentInboxMessagesForOwnedName(name, address);
+          const rows = await fetchRecentInboxMessagesForOwnedName(
+            name,
+            address,
+            combinedAliasInboxMessagesRef.current[name]
+          );
           return { name, rows };
         }),
       ]);
       let foundNew = Boolean(primaryNewCount);
+      if (namesWithFirstMail.length && fetchedInboxNamesRef.current.address === address) {
+        foundNew = true;
+        setOwnedInboxNames(current => {
+          const added = namesWithFirstMail.filter(name => !current.includes(name));
+          return added.length ? sortOwnedNamesForDisplay([...current, ...added], user.name) : current;
+        });
+      }
       if (secondaryResults.length) {
         const previous = combinedAliasInboxMessagesRef.current;
         secondaryResults.forEach(({ name, rows }) => {
@@ -1765,7 +1794,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const groupAvatarUrlById = useGroupAvatarUrls(groupAvatarIds, hasAuthenticatedIdentity);
 
   // Per-name inbox indexes are fetched once per session and address (Bugs #9);
-  // the poll keeps them fresh. Names whose fetch failed are retried next visit.
+  // the poll keeps them fresh and retries names whose fetch failed.
   const fetchedInboxNamesRef = useRef<{ address: string; names: Set<string> }>({
     address: "",
     names: new Set(),
@@ -1844,6 +1873,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   }, [
     combinedAliasInboxNames,
     hasAuthenticatedIdentity,
+    inboxNamesRetry,
     isArchivedViewActive,
     isInboxViewActive,
     normalizedUserName,
