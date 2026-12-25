@@ -46,6 +46,8 @@ export interface StoredComposeDraft {
   /** Additive: visible Cc names (each gets its own copy, like Bcc). */
   ccNames?: NameChip[];
   showCC?: boolean;
+  /** Additive: people who belong in Cc but had not been looked up yet, or could not be. */
+  ccPending?: string[];
   /** Additive, thread posts: where the post belongs. */
   groupId?: string;
   groupName?: string;
@@ -75,6 +77,14 @@ export const composeDraftKey = (
   const base = `${normalize(fromName)}::${normalize(toName)}`;
   if (!replyToId) return base;
   return `${base}::${replyAll ? "replyall" : "reply"}:${replyToId}`;
+};
+
+const SCOPE_MARK = "::conversation:";
+
+/** What a new mail written in a conversation adds to its key ("conversation:…"), or "". */
+export const draftScopeOf = (key: string): string => {
+  const at = key.indexOf(SCOPE_MARK);
+  return at < 0 ? "" : key.slice(at + 2);
 };
 
 export const threadDraftKey = (groupId: string | number, threadId?: string | null): string =>
@@ -162,6 +172,10 @@ export function sanitizeComposeDraft(value: unknown): StoredComposeDraft | null 
   const ccNames = sanitizeNameChips(draft.ccNames);
   if (ccNames) sanitized.ccNames = ccNames;
   if (draft.showCC) sanitized.showCC = true;
+  const ccPending = Array.isArray(draft.ccPending)
+    ? draft.ccPending.filter(name => typeof name === "string" && Boolean(name.trim()))
+    : [];
+  if (ccPending.length) sanitized.ccPending = ccPending;
   if (typeof draft.groupId === "string" && draft.groupId.trim()) sanitized.groupId = draft.groupId.trim();
   if (typeof draft.groupName === "string" && draft.groupName.trim()) sanitized.groupName = draft.groupName.trim();
   if (typeof draft.threadId === "string" && draft.threadId.trim()) sanitized.threadId = draft.threadId.trim();
@@ -188,7 +202,8 @@ export function withRoutingFromKey(key: string, draft: StoredComposeDraft): Stor
     if (restored.threadTitle === undefined && thread[2] === "new") restored.threadTitle = draft.subject;
     return restored;
   }
-  const reply = REPLY_KEY_PATTERN.exec(key);
+  // A topic's name is part of a conversation's key and can hold anything.
+  const reply = draftScopeOf(key) ? null : REPLY_KEY_PATTERN.exec(key);
   if (reply && draft.kind !== "thread") {
     let restored = draft;
     if (draft.replyTo === undefined) restored = { ...restored, replyTo: { id: reply[2], user: draft.toName } };
