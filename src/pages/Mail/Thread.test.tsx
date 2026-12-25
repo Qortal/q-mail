@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { HubThemeProvider } from '../../hub-theme'
@@ -15,7 +15,7 @@ import { resetGroupMembersCache } from '../../utils/groupMembersCache'
 import { resetThreadDataCache } from './threadData'
 import { resetAvatarAttempts } from './ThreadAvatar'
 import { readViewedThreads } from './threadUnread'
-import { Thread, buildReplyQuoteHtml, newerRows, postPlainText } from './Thread'
+import { THREAD_POLL_MS, Thread, buildReplyQuoteHtml, newerRows, postPlainText } from './Thread'
 
 function makeStore() {
   const store = configureStore({
@@ -131,19 +131,73 @@ describe('Thread screen', () => {
   })
 })
 
+describe('Thread poll', () => {
+  beforeEach(() => {
+    resetSearchCache()
+    resetThreadDataCache()
+    resetGroupMembersCache()
+    resetAvatarAttempts()
+    mockQortalAction('GET_QDN_RESOURCE_URL', () => '')
+    mockQortalAction('GET_ACCOUNT_DATA', (request: Record<string, any>) => ({ publicKey: `PK_${request.address}` }))
+    mockFetchRoute(/^\/groups\/members\//, { members: [{ member: 'QBob' }] })
+    mockFetchRoute(/^\/names\/address\//, [{ name: 'bob' }])
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    resetSearchCache()
+  })
+
+  const tick = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  const renderThread = () =>
+    render(
+      <Provider store={makeStore()}>
+        <HubThemeProvider storageKey={THEME_STORAGE_KEY} config={themeConfig}>
+          <Thread currentThread={currentThread} groupInfo={groupInfo} closeThread={() => {}} />
+        </HubThemeProvider>
+      </Provider>
+    )
+
+  it('adds a post that is older than the newest one shown, in its place', async () => {
+    const rows = [row('mine', 4_000, 'alice'), row('m1', 2_000)]
+    mockPosts(rows, { m1: 'First post', late: 'Late post', mine: 'My post' })
+    renderThread()
+    await tick(0)
+    expect(screen.getByText('My post')).toBeTruthy()
+    // Made before the newest post, but the node has it only now.
+    rows.splice(1, 0, row('late', 3_000))
+    await tick(THREAD_POLL_MS * 1.2)
+    const posts = screen.getAllByRole('article').map((node) => node.textContent)
+    expect(posts).toHaveLength(3)
+    expect(posts[0]).toContain('First post')
+    expect(posts[1]).toContain('Late post')
+    expect(posts[2]).toContain('My post')
+  })
+})
+
 describe('newerRows (poll)', () => {
   const rows = [row('m5', 5), row('m4', 4), row('m3', 3)]
 
-  it('takes only the rows above the newest known post', () => {
+  it('takes only the rows not known yet', () => {
     const known = new Set([rows[1].identifier, rows[2].identifier])
-    expect(newerRows(rows, rows[1].identifier, known).map((r) => r.identifier)).toEqual([rows[0].identifier])
+    expect(newerRows(rows, known).map((r) => r.identifier)).toEqual([rows[0].identifier])
   })
 
   it('takes the whole page when the newest known post is no longer in it (the original dropped the newest row)', () => {
-    const fresh = newerRows(rows, 'qortal_qmail_thmsg_group1_t1_old', new Set())
+    const fresh = newerRows(rows, new Set(['qortal_qmail_thmsg_group1_t1_old']))
     expect(fresh.map((r) => r.identifier)).toEqual(rows.map((r) => r.identifier))
-    expect(newerRows(rows, undefined, new Set())).toHaveLength(3)
-    expect(newerRows(rows, rows[0].identifier, new Set([rows[0].identifier]))).toHaveLength(0)
+    expect(newerRows(rows, new Set())).toHaveLength(3)
+    expect(newerRows(rows, new Set(rows.map((r) => r.identifier)))).toHaveLength(0)
+  })
+
+  it('takes a post that is older than the newest known one', () => {
+    const known = new Set([rows[0].identifier, rows[2].identifier])
+    expect(newerRows(rows, known).map((r) => r.identifier)).toEqual([rows[1].identifier])
   })
 })
 

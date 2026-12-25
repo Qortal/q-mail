@@ -82,12 +82,14 @@ export const buildReplyQuoteHtml = (message: any): string => {
   return `<blockquote>On ${escapeHtml(when)}, ${escapeHtml(author)} wrote:</blockquote>${body}<p><br></p>`;
 };
 
-/** Keep only the rows newer than the newest known post (fixes the `slice(0, -1)` of the original poll). */
-export const newerRows = (rows: any[], newestKnownId: string | undefined, knownIds: Set<string>): any[] => {
-  const index = newestKnownId ? rows.findIndex((row) => row?.identifier === newestKnownId) : -1;
-  const sliceLength = index === -1 ? rows.length : index;
-  return rows.slice(0, sliceLength).filter((row) => row?.identifier && !knownIds.has(row.identifier));
-};
+/**
+ * The rows not shown yet, wherever they are in the page: a post can reach the
+ * node after a newer one, for example one made just before the user's own.
+ */
+export const newerRows = (rows: any[], knownIds: Set<string>): any[] =>
+  rows.filter((row) => row?.identifier && !knownIds.has(row.identifier));
+
+const byCreatedDescending = (a: any, b: any): number => (Number(b?.created) || 0) - (Number(a?.created) || 0);
 
 async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
@@ -217,11 +219,11 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
     if (!groupId || !token) return false;
     const rows = await searchResources<any>(threadMessagesSearchParams(groupId, token, 0), { ttlMs: 0 });
     const current = messagesRef.current;
-    const fresh = newerRows(rows, current[0]?.identifier, new Set(current.map((row) => row.identifier)));
+    const fresh = newerRows(rows, new Set(current.map((row) => row.identifier)));
     if (!fresh.length) return false;
     setMessages((existing) => {
       const known = new Set(existing.map((row) => row.identifier));
-      return [...fresh.filter((row) => !known.has(row.identifier)), ...existing];
+      return [...fresh.filter((row) => !known.has(row.identifier)), ...existing].sort(byCreatedDescending);
     });
     void decryptAll(fresh);
     if (user?.name) saveThreadViewed(user.name, groupId, threadId);
