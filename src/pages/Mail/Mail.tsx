@@ -146,7 +146,7 @@ import { getSentRecipientDisplayLabel } from "./mailIdentifier";
 import { lazyNamed, preloadOnIdle } from "../../components/common/lazyNamed";
 import { ListSkeleton } from "../../layout/states";
 import { ReaderErrorBoundary } from "./ReaderErrorBoundary";
-import { TOUR_STATUS_DISMISSED, TOUR_STATUS_STORAGE_KEY } from "./MailTour";
+import { TOUR_STATUS_DISMISSED, TOUR_STATUS_STORAGE_KEY } from "./tourStatus";
 import { useKeyboardShortcuts, type ShortcutAction } from "../../hooks/useKeyboardShortcuts";
 import { usePhoneBackClose } from "../../layout/usePhoneBackClose";
 import { errorMessage, isHubDecline } from "../../utils/hubErrors";
