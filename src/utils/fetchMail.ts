@@ -178,15 +178,14 @@ export const fetchAndEvaluateMail = async (
             else return ''
           }
           if (username) {
-            const subjects = JSON.parse(localStorage.getItem(`qmail_persistance_${username}`) || '{}')
-            const existing = subjects[messageIdentifier]
+            const readSubjects = () => JSON.parse(localStorage.getItem(`qmail_persistance_${username}`) || '{}')
+            const existing = readSubjects()[messageIdentifier]
             // Q-Mail 4 also keeps the attachments' names (encrypted like the
             // subject, an extra field Q-Mail ignores) so list rows can show
             // them; an entry from before gets them the next time it decrypts.
             const names = attachmentNamesForCache(obj?.attachments)
             const needsNames = Boolean(existing) && names.length > 0 && !existing.attachmentNames
             if (!existing || needsNames) {
-              const copySubjects = structuredClone(subjects)
               let entry = existing ? { ...existing } : null
               if (!entry) {
                 let subject = obj?.subject || ''
@@ -203,8 +202,10 @@ export const fetchAndEvaluateMail = async (
                 const encryptedNames = await encryptData(names.join('\n'))
                 if (encryptedNames) entry.attachmentNames = encryptedNames
               }
-              copySubjects[messageIdentifier] = entry
-              localStorage.setItem(`qmail_persistance_${username}`, JSON.stringify(copySubjects))
+              // Read again: other messages may have been saved during the encrypts.
+              const subjects = readSubjects()
+              subjects[messageIdentifier] = entry
+              localStorage.setItem(`qmail_persistance_${username}`, JSON.stringify(subjects))
             }
           }
         } catch (error) {

@@ -59,6 +59,17 @@ describe('fetchAndEvaluateMail', () => {
     expect(qortalCalls('ENCRYPT_DATA')).toHaveLength(1)
   })
 
+  it('keeps every subject when several messages are decrypted at once', async () => {
+    mockQortalAction('FETCH_QDN_RESOURCE', 'ENC')
+    mockQortalAction('DECRYPT_DATA', btoa(JSON.stringify(mailJson)))
+    mockQortalAction('ENCRYPT_DATA', () => new Promise((resolve) => setTimeout(() => resolve('encrypted-subject'), 5)))
+    localStorage.setItem('qmail_persistance_bob', JSON.stringify({ before: { timestamp: 1, subject: 'old', attachments: false } }))
+    await Promise.all(['m1', 'm2', 'm3'].map((id) => fetchAndEvaluateMail({ ...row, messageIdentifier: id }, undefined, 'bob')))
+    const saved = JSON.parse(localStorage.getItem('qmail_persistance_bob') || '{}')
+    expect(Object.keys(saved).sort()).toEqual(['before', 'm1', 'm2', 'm3'])
+    expect(saved.m1).toMatchObject({ subject: 'encrypted-subject', attachments: false })
+  })
+
   it('names for the cache: at most 8, without line breaks', () => {
     expect(attachmentNamesForCache([{ originalFilename: 'a\nb.txt' }, {}, { filename: 'c.pdf' }])).toEqual(['a b.txt', 'c.pdf'])
     expect(attachmentNamesForCache(Array.from({ length: 10 }, (_, i) => ({ originalFilename: `f${i}` })))).toHaveLength(8)
