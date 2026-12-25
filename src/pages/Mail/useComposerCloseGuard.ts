@@ -21,6 +21,12 @@ export interface ComposerCloseGuard {
   confirmDiscard: () => Promise<boolean>;
 }
 
+/** Whether a router entry is the composer's own, under any `backKey` it had. */
+function isComposerEntry(state: unknown): boolean {
+  const key = subPaneOf(state);
+  return key === "compose" || Boolean(key?.startsWith("compose:"));
+}
+
 export function useComposerCloseGuard(): {
   closeGuardRef: RefObject<ComposerCloseGuard | null>;
   /** The composer's `activeKey` for usePhoneBackClose. */
@@ -70,10 +76,11 @@ export function useComposerCloseGuard(): {
 }
 
 /**
- * A dialog closed with its own button ("Keep editing") leaves a second entry
- * for the composer on top of the first. Back from that one only reaches the
- * first, which usePhoneBackClose does not take for leaving the composer: this
- * does, so the first press of Back works.
+ * A dialog closed with its own button ("Keep editing") leaves one more entry
+ * for the composer on top of the last. Back from that one only reaches the
+ * entry below, which usePhoneBackClose does not take for leaving the composer:
+ * this does, so the first press of Back works. The entry below may still have
+ * an older `backKey`, as asking on Back changes only the top one.
  */
 export function useComposerSecondEntryBack(activeKey: string | null, onBack: () => void): void {
   const location = useLocation();
@@ -88,7 +95,7 @@ export function useComposerSecondEntryBack(activeKey: string | null, onBack: () 
     if (!activeKey || previous.key === location.key || navigationType !== "POP") return;
     // Back in an open dialog closes that dialog only.
     if ((previous.state as Record<string, unknown> | null)?.[OVERLAY_STATE_KEY]) return;
-    if (subPaneOf(previous.state) === activeKey && subPaneOf(location.state) === activeKey) {
+    if (isComposerEntry(previous.state) && isComposerEntry(location.state)) {
       onBackRef.current();
     }
   }, [activeKey, location, navigationType]);

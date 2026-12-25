@@ -189,6 +189,33 @@ describe('Back on a phone', () => {
     expect(historyBack).not.toHaveBeenCalled()
   })
 
+  // Each question closed with its own button leaves one more composer entry.
+  it.each([1, 2])('asks on every press after the back arrow and Keep editing (%i times)', async times => {
+    const view = await open(true)
+    view.write('Nobody to send this to yet')
+    for (let i = 0; i < times; i++) {
+      await press('back arrow')
+      await waitFor(() => expect(question()).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+      await waitFor(() => expect(question()).toBeNull())
+    }
+
+    for (let i = 0; i < 3; i++) {
+      await press('hardware back')
+      await waitFor(() => expect(question()).toBeTruthy())
+      // Back in the question itself only closes the question.
+      await press('hardware back')
+      await waitFor(() => expect(question()).toBeNull())
+      expect(composerOpen()).toBe(true)
+    }
+
+    // With nothing to lose the next press closes the composer.
+    act(() => view.quill().setText('', 'user'))
+    await press('hardware back')
+    expect(question()).toBeNull()
+    expect(composerOpen()).toBe(false)
+  })
+
   it('a swipe asks too, and Back closes at once when nothing is lost', async () => {
     const view = await open(true)
     view.write('x')
