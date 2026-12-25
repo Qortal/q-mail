@@ -37,6 +37,12 @@ export function useRowMenu<T = undefined>() {
     },
   });
 
+  /** Opens the menu from a button of its own, under it. */
+  const openAt = (button: HTMLElement, subject?: T) => {
+    const { bottom, left } = button.getBoundingClientRect();
+    setMenu({ open: true, point: { top: bottom, left }, subject: subject as T });
+  };
+
   // Gone once the close transition ends: no closed menu stays mounted per row
   // (a phone sheet keeps touch listeners on the document while mounted).
   const unmount = useCallback(() => setMenu(previous => (previous && !previous.open ? null : previous)), []);
@@ -66,5 +72,5 @@ export function useRowMenu<T = undefined>() {
     );
   };
 
-  return { triggerFor, renderMenu, isOpen: Boolean(menu?.open) };
+  return { triggerFor, openAt, renderMenu, isOpen: Boolean(menu?.open) };
 }

@@ -3,6 +3,7 @@ import {
   COMPOSE_DRAFTS_CHANGED_EVENT,
   composeDraftKey,
   deleteComposeDraft,
+  draftScopeOf,
   draftSnippet,
   getComposeDraftsStorageKey,
   hasComposerContent,
@@ -241,5 +242,25 @@ describe('hasComposerContent (what makes a draft and a Discard warning)', () => 
     expect(hasComposerContent({ ...opened, subject: '  ' })).toBe(false)
     // Removing every auto Cc is not something written either.
     expect(hasComposerContent({ ...opened, ccNames: [] })).toBe(false)
+  })
+})
+
+describe('drafts written in a conversation', () => {
+  it('keep their own place next to other mail to the same name', () => {
+    expect(draftScopeOf('me::alice::conversation:["alice"]')).toBe('conversation:["alice"]')
+    expect(draftScopeOf('me::alice')).toBe('')
+    expect(draftScopeOf('me::alice::reply:msg1')).toBe('')
+  })
+
+  it('are no reply, whatever the topic is called, and keep who is still missing in Cc', () => {
+    const key = 'me::alice::conversation:["alice"]:odd ::reply:x'
+    saveComposeDraft(address, key, {
+      draftId: 'd', fromName: 'me', toName: 'alice', subject: 's', value: '<p>v</p>', aliasValue: '', showAlias: false,
+      showBCC: false, bccNames: [], updatedAt: 1, ccPending: ['bob', '', 7 as any],
+    })
+    const draft = readComposeDrafts(address)[key]
+    expect(draft.replyTo).toBeUndefined()
+    expect(draft.ccPending).toEqual(['bob'])
+    deleteComposeDraft(address, key)
   })
 })

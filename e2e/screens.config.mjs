@@ -274,6 +274,17 @@ INBOX.forEach((r, i) => {
 SECOND_INBOX.forEach((r, i) => {
   BODIES[r.identifier] = mailBody(r, i + 3, SECOND);
 });
+// Two more of Alice's: a reply that quotes in its body, as older versions
+// wrote it, and one long enough to be folded in the conversation view.
+Object.assign(BODIES[INBOX[4].identifier], {
+  subject: 'Re: Thanks for the photos',
+  textContentV2:
+    '<p>Glad you like them. The harbour one is my favourite too.</p><p><br></p><p>On 2026-10-04 09:12:33, Tester GO wrote:</p><blockquote>Thank you for the photos!</blockquote><blockquote>Which one is your favourite?</blockquote>',
+});
+BODIES[INBOX[8].identifier].textContentV2 = Array.from(
+  { length: 14 },
+  (_, i) => `<p>Point ${i + 1} of the trip plan, with enough words to fill more than one line in a narrow window.</p>`
+).join('');
 LOOKALIKE_INBOX.forEach((r, i) => {
   BODIES[r.identifier] = {
     ...mailBody(r, i + 5, NAME),
@@ -377,6 +388,8 @@ const DRAFTS = {
 const LOCAL_STORAGE = {
   'qmail-general-consent': 'true',
   'tourStatus-qmail': 'dismissed',
+  // Off, as for everyone who never touched it (screens of one size share storage).
+  [`qmail_conversation_view_${ADDRESS}`]: 'false',
   [`qmail_persistance_${NAME}`]: JSON.stringify(SUBJECT_CACHE),
   [`qmail_read_state_${ADDRESS}`]: JSON.stringify(READ_STATE),
   [`qmail_archived_${ADDRESS}`]: JSON.stringify(ARCHIVED),
@@ -450,6 +463,25 @@ async function openGroup(page) {
   await openThreads(page);
   await page.getByRole('button', { name: new RegExp(GROUP_NAME) }).first().click({ timeout: 4000 });
   await page.waitForSelector(`text=${THREADS[1].title}`, { timeout: 8000 }).catch(() => {});
+}
+
+/** Turn the conversation view on where a user does: Settings → Mail. */
+async function openConversations(page) {
+  await waitForInbox(page);
+  await goTo(page, /^Settings$/);
+  await page.getByRole('switch', { name: 'Conversation view (beta)' }).click({ timeout: 6000 });
+  await page.getByRole('button', { name: /^Back/ }).first().click({ timeout: 4000 });
+  await page.waitForSelector('[data-conversation-row]', { timeout: 10000 });
+  // The newest mail of each row decrypts, which can move it to a group.
+  await page.waitForTimeout(1500);
+}
+
+async function openAlice(page) {
+  await openConversations(page);
+  await page.locator('[data-conversation-row]').filter({ hasText: /^Alice Wonder/ }).first().click({ timeout: 4000 });
+  await page.waitForSelector('[data-message]', { timeout: 8000 });
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(1500);
 }
 
 export default {
@@ -608,6 +640,60 @@ export default {
   screens: [
     { key: 'inbox', path: '/', after: waitForInbox },
     { key: 'inbox-open', path: '/', after: openMessage },
+    { key: 'conversations', path: '/', after: openConversations },
+    { key: 'conversation-open', path: '/', after: openAlice },
+    {
+      key: 'conversation-group',
+      path: '/',
+      after: async (page) => {
+        await openConversations(page);
+        await page.locator('[data-conversation-row]').filter({ hasText: /\+\d/ }).first().click({ timeout: 4000 });
+        await page.waitForSelector('[data-message] article', { timeout: 8000 });
+        await page.waitForTimeout(800);
+      },
+    },
+    {
+      // One topic, with an older version's quoted text folded away.
+      key: 'conversation-topic',
+      path: '/',
+      after: async (page) => {
+        await openAlice(page);
+        await page.getByRole('group', { name: 'Topics' }).getByRole('button', { name: /^Thanks for the photos/ }).click({ timeout: 4000 });
+        await page.getByRole('button', { name: 'Show quoted text' }).click({ timeout: 4000 });
+        await page.waitForTimeout(300);
+      },
+    },
+    {
+      key: 'conversation-reply',
+      path: '/',
+      after: async (page) => {
+        await openAlice(page);
+        await page.getByRole('button', { name: /^Reply in / }).click({ timeout: 4000 });
+        await page.waitForSelector('.ql-editor', { timeout: 8000 });
+        await page.waitForTimeout(500);
+      },
+    },
+    {
+      key: 'conversation-new-topic',
+      path: '/',
+      after: async (page) => {
+        await openAlice(page);
+        await page.getByRole('button', { name: 'New topic' }).click({ timeout: 4000 });
+        await page.waitForSelector('.ql-editor', { timeout: 8000 });
+        await page.waitForTimeout(500);
+      },
+    },
+    {
+      // The search finds people, then mail as usual.
+      key: 'conversation-search',
+      path: '/',
+      after: async (page) => {
+        await openConversations(page);
+        await page.locator('input[aria-label^="Search"]').first().fill('alice');
+        await page.waitForSelector('text=People', { timeout: 6000 });
+        await page.waitForTimeout(600);
+      },
+    },
     { key: 'impostor-open', path: '/', after: openImpostorMessage },
     { key: 'archived', path: '/', after: async (page) => { await goTo(page, /^Archived/); await waitForInbox(page); } },
     { key: 'sent', path: '/', after: async (page) => { await goTo(page, /^Sent/); await page.waitForSelector('text=To:', { timeout: 8000 }).catch(() => {}); } },

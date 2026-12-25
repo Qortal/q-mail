@@ -110,9 +110,11 @@ import {
 } from "../../app-shell/AppShellContext";
 import { useHubTheme } from "../../hub-theme";
 import { countUnreadMessages, getMailMessageId, hasThreadHistory } from "../../utils/readState";
-import type { StoredComposeDraft } from "./composeDrafts";
+import { draftScopeOf, type StoredComposeDraft } from "./composeDrafts";
 import { invalidateThreadSearches } from "./threadData";
 import { useThreadUnreadCounts } from "./threadUnread";
+import { useConversationView } from "../../utils/conversationViewPreference";
+import type { LeaveComposer, OpenConversation } from "./conversations";
 import { useShowGroupThreads } from "../../utils/threadsPreference";
 import { setInboxNameHidden, useInboxNamesPreference, visibleInboxNames } from "../../utils/inboxNamesPreference";
 import { useGroupAvatarUrls } from "./useGroupAvatarUrls";
@@ -184,6 +186,16 @@ const ThreadsMailbox = lazyNamed(() => import("./ThreadsMailbox"), "ThreadsMailb
 const Thread = lazyNamed(() => import("./Thread"), "Thread");
 const DraftsMailbox = lazyNamed(() => import("./DraftsMailbox"), "DraftsMailbox");
 const MailTour = lazyNamed(() => import("./MailTour"), "MailTour");
+// The conversation view (beta): fetched only once somebody turns it on.
+const loadConversations = () => import("./conversations");
+const ConversationList = lazyNamed(loadConversations, "ConversationList");
+const ConversationFeed = lazyNamed(loadConversations, "ConversationFeed");
+const ConversationSync = lazyNamed(loadConversations, "ConversationSync");
+const recordSentInConversations = (request: any) => {
+  void loadConversations()
+    .then(conversations => conversations.recordSentMail(request))
+    .catch(() => undefined);
+};
 const ShortcutsHelpDialog = lazyNamed(
   () => import("../../components/common/ShortcutsHelpDialog"),
   "ShortcutsHelpDialog"
@@ -527,6 +539,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const { user } = useSelector((state: RootState) => state.auth);
   // Settings → Mail → Show group threads: off, nothing about threads is shown or fetched.
   const showGroupThreads = useShowGroupThreads(user?.address);
+  // Settings → Mail → Conversation view (beta): off, none of its code loads.
+  const conversationViewOn = useConversationView(user?.address);
   const { registerMailSync, state: appShellState } = useAppShell();
   const { uiTheme } = useHubTheme();
   const textSize = appShellState.settings.textSize;
@@ -954,6 +968,14 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     normalizedUserName,
     selectedInboxInstanceName,
   ]);
+  // The combined inbox without the archived, whichever inbox is on screen.
+  const inboxRowsForConversations = useMemo(
+    () =>
+      conversationViewOn
+        ? combinedInboxMessages.filter(row => !isArchivedId(archived, getMessageIdentifier(row)))
+        : [],
+    [archived, combinedInboxMessages, conversationViewOn]
+  );
   // Archived alias mail lives in AliasMail's rows (fed back through
   // watchedAliasRecentMessages), not in the combined inbox.
   const archivedForList = useMemo(() => {
@@ -1301,8 +1323,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   // Open a stored draft from the Drafts mailbox: a mail draft goes to the
   // composer (as a reply when the replied-to message is still in memory); a
   // thread-post draft opens its thread, where NewThread restores it.
+  const draftOpenRef = useRef(0);
+  const activeMailboxItemRef = useRef(activeMailboxItem);
+  activeMailboxItemRef.current = activeMailboxItem;
   const handleOpenDraft = useCallback(
-    (draftKey: string, draft: StoredComposeDraft) => {
+    async (draftKey: string, draft: StoredComposeDraft) => {
       setIsOpen(false);
       setMessage(null);
 
@@ -1347,9 +1372,25 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         return;
       }
 
-      const repliedTo: any = draft.replyTo?.id
+      const opened: any = draft.replyTo?.id
         ? hashMapMailMessages[draft.replyTo.id]
         : null;
+      let answered: any = null;
+      draftOpenRef.current += 1;
+      if (conversationViewOn && draft.replyTo && !opened) {
+        // Answered in a conversation: that message was never opened by itself.
+        const request = draftOpenRef.current;
+        const reference = { name: draft.replyTo.user, identifier: draft.replyTo.id, service: MAIL_SERVICE_TYPE };
+        const found = await Promise.race([
+          import("./earlierMessages")
+            .then(({ loadEarlierMessage }) => loadEarlierMessage(reference, { ownNames: ownedNameCandidates, retries: 0 }))
+            .catch(() => null),
+          new Promise<null>(resolve => window.setTimeout(() => resolve(null), 5000)),
+        ]);
+        if (request !== draftOpenRef.current || activeMailboxItemRef.current !== "drafts") return;
+        answered = found?.status === "loaded" ? found.message : null;
+      }
+      const repliedTo: any = opened || answered;
       const replyMessage =
         repliedTo && repliedTo.isValid && !repliedTo.unableToDecrypt
           ? repliedTo
@@ -1363,6 +1404,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         toValue: draft.toName,
         toType: "name",
         draftKey,
+        draftScope: draftScopeOf(draftKey),
       });
       setComposeReturnView("inbox");
       setComposeReturnGroupId(null);
@@ -1372,7 +1414,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       setComposeMode("standard");
       setActiveMailboxItem("compose");
     },
-    [dispatch, groupOptionsById, hashMapMailMessages]
+    [conversationViewOn, dispatch, groupOptionsById, hashMapMailMessages, ownedNameCandidates]
   );
 
   const firstMount = useRef(false);
@@ -2573,6 +2615,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       };
       // Switching view drops an opener that is still waiting on peers.
       cancelPendingOpenRef.current();
+      // The composer comes back to the conversation it was opened from.
+      if (itemId !== "compose" && itemId !== PUBLISH_STATE_ITEM_ID) setOpenConversation(null);
 
       if (itemId !== "compose") {
         setComposePrefill(null);
@@ -2939,11 +2983,75 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     setCurrentThread(null);
   }, [activeMailboxItem, showGroupThreads]);
 
+  // ---- conversation view (Settings → Mail, beta): the combined Inbox as
+  // conversations per person. Every other mailbox, a single name's inbox and
+  // the search results stay as they are; the mail itself is the same.
+  const isConversationView =
+    conversationViewOn &&
+    hasAuthenticatedIdentity &&
+    isInboxViewActive &&
+    !selectedInboxInstanceName;
+  const [openConversation, setOpenConversation] =
+    useState<OpenConversation | null>(null);
+  const newestReceivedRef = useRef<{ user: string; id: string } | null>(null);
+  // How to leave the composer under the open conversation; `count` changes each
+  // time it stays open after all, so the phone's Back entry is set again.
+  const [conversationComposer, setConversationComposer] = useState<{ leave: LeaveComposer; count: number } | null>(null);
+  const composerCountRef = useRef(0);
+  const onConversationComposer = useCallback((leave: LeaveComposer | null) => {
+    composerCountRef.current += 1;
+    setConversationComposer(leave && { leave, count: composerCountRef.current });
+  }, []);
+  const conversationTokenRef = useRef(0);
+  const showConversation = useCallback(
+    (target: Pick<OpenConversation, "key" | "message">) => {
+      conversationTokenRef.current += 1;
+      newestReceivedRef.current = null;
+      setOpenConversation({ token: conversationTokenRef.current, marked: new Set(), ...target });
+    },
+    []
+  );
+  const closeConversation = useCallback(() => setOpenConversation(null), []);
+  const setNewestReceived = useCallback(
+    (row: { user: string; id: string } | null) => {
+      // Null is the feed going away: the last one is still needed when the
+      // setting is what took it away.
+      if (row) newestReceivedRef.current = row;
+    },
+    []
+  );
+  useEffect(() => {
+    setOpenConversation(null);
+  }, [user?.address, user?.name]);
+  // The setting was changed with something open: stay on it in the other view.
+  const viewSettingRef = useRef({ on: conversationViewOn, address: user?.address });
+  useEffect(() => {
+    const before = viewSettingRef.current;
+    viewSettingRef.current = { on: conversationViewOn, address: user?.address };
+    if (before.on === conversationViewOn || before.address !== user?.address) return;
+    if (!isInboxViewActive || selectedInboxInstanceName) return;
+    if (conversationViewOn && isOpen && message?.id && message?.user) {
+      showConversation({ key: null, message: { user: message.user, id: message.id } });
+      setIsOpen(false);
+      setMessage(null);
+    } else if (!conversationViewOn && openConversation) {
+      setOpenConversation(null);
+      const newest = newestReceivedRef.current;
+      const row = newest && combinedInboxMessages.find(item => getMessageIdentifier(item) === newest.id);
+      if (row && !isOpen) void openMessage(row.user, newest.id, row);
+    }
+    // Only the setting itself; the rest is read as it is at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationViewOn, user?.address]);
+  const isConversationOpen = isConversationView && Boolean(openConversation);
+
   // ---- keyboard shortcuts (≥ 600 px, not touch-only; src/hooks/useKeyboardShortcuts.ts)
   // j/k move through the list the pane shows (the inbox search results or
   // the archived list) by opening the next/previous message in the reading
   // pane; the other lists live in their own components.
-  const shortcutList: any[] = isInboxViewActive
+  const shortcutList: any[] = isConversationView && !hasSearchQuery
+    ? [] // Its own list has the arrow keys.
+    : isInboxViewActive
     ? inboxSearchResults
     : isArchivedViewActive
     ? archivedMessages
@@ -3010,6 +3118,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         if (shortcutsHelpOpen) setShortcutsHelpOpen(false);
         else if (isComposeView) handleComposerClose();
         else if (isReadingOpen) closeOpenMessage();
+        else if (isConversationOpen && conversationComposer) conversationComposer.leave();
+        else if (isConversationOpen) closeConversation();
         else return false;
       },
       focusSearch: () => {
@@ -3200,6 +3310,34 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     listSubtitle = selectedInboxInstanceName ? "Inbox" : asName(user?.name);
     listBody = hasAuthenticatedIdentity ? (
       <>
+        {isConversationView && (
+          <ConversationList
+            ownNames={ownedNameCandidates}
+            openConversation={openConversation}
+            onOpen={conversation => {
+              const show = () => {
+                closeOpenMessage();
+                const { publisher, copies } = conversation.latest;
+                showConversation({ key: conversation.key, message: { user: publisher, id: copies[0].id } });
+              };
+              if (conversationComposer) conversationComposer.leave(show);
+              else show();
+            }}
+            filter={inboxSearchQuery}
+            status={
+              isLoading || isLoadingCombinedAliasInbox
+                ? "loading"
+                : inboxLoadError
+                  ? "error"
+                  : "ready"
+            }
+            errorMessage={inboxLoadError || undefined}
+            onRetry={() => void getMessages(true)}
+            emptyHint="Everyone you write with shows up here."
+            onCompose={() => onSelectSidebarItem("compose")}
+          />
+        )}
+        {(!isConversationView || hasSearchQuery) && (
         <GroupedMailboxList
           messages={inboxSearchResults}
           mailboxType="inbox"
@@ -3253,6 +3391,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             )
           }
         />
+        )}
       </>
     ) : (
       renderAuthenticationPrompt("Inbox")
@@ -3293,7 +3432,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       ? "Search archived mail"
       : isAliasesViewActive && activeAliasInboxName
         ? `Search ${activeAliasInboxName}`
-        : "Search mail";
+        : isConversationView
+          ? "Search people and mail"
+          : "Search mail";
 
   const listPane = (
     <>
@@ -3419,6 +3560,26 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     </>
   ) : null;
 
+  const conversationPane =
+    isConversationView && openConversation ? (
+      <React.Suspense fallback={<ListSkeleton rows={4} />}>
+        <ConversationFeed
+          open={openConversation}
+          ownNames={ownedNameCandidates}
+          onePane={isOnePane}
+          hidden={isHidden}
+          onClose={closeConversation}
+          onMarkRead={markMessagesAsRead}
+          onMarkUnread={markMessagesAsUnread}
+          onArchive={archiveMessages}
+          onForward={openForwardComposerFromMessage}
+          onOpenFull={(name, id, row) => void openMessage(name, id, row)}
+          onNewestReceived={setNewestReceived}
+          onComposerChange={onConversationComposer}
+        />
+      </React.Suspense>
+    ) : null;
+
   // ---- thread reading pane (group threads open like a message) --------------
   const threadReadingPane =
     isThreadsView && currentThread && hasAuthenticatedIdentity ? (
@@ -3445,6 +3606,10 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     ? "message"
     : isOpeningMessage
     ? "opening"
+    : isConversationOpen
+    ? conversationComposer
+      ? `conversation-compose:${conversationComposer.count}`
+      : "conversation"
     : isThreadsView && selectedGroup
     ? "thread-group"
     : activeAliasInboxName
@@ -3458,6 +3623,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       else if (phoneSubPaneKey === "thread") setCurrentThread(null);
       else if (phoneSubPaneKey === "message") closeOpenMessage();
       else if (phoneSubPaneKey === "opening") onOk(undefined);
+      else if (phoneSubPaneKey === "conversation") closeConversation();
+      else if (phoneSubPaneKey?.startsWith("conversation-compose")) conversationComposer?.leave();
       else if (phoneSubPaneKey === "thread-group") {
         setSelectedGroup(null);
         setCurrentThread(null);
@@ -3512,6 +3679,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             openedMessagesById={hashMapMailMessages}
             composePrefill={composePrefill}
             onRequestClose={handleComposerClose}
+            onMailSent={conversationViewOn ? recordSentInConversations : undefined}
           />
           </React.Suspense>
         </Box>
@@ -3658,8 +3826,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         ) : null
       }
       list={listPane}
-      reading={threadReadingPane ?? readingPane}
-      readingOpen={isReadingOpen || isOpeningMessage || isThreadReadingOpen}
+      reading={threadReadingPane ?? readingPane ?? conversationPane}
+      readingOpen={isReadingOpen || isOpeningMessage || isThreadReadingOpen || isConversationOpen}
       wide={wide}
       wideKeepsChrome={wideKeepsChrome}
       paneWidthsAccount={typeof user?.address === "string" ? user.address : ""}
@@ -3668,6 +3836,17 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           <LoadPublishedStateModal />
           <PublishStateConfirmModal />
           <ReplacePublishedStateModal />
+          {conversationViewOn && hasAuthenticatedIdentity && (
+            <React.Suspense fallback={null}>
+              <ConversationSync
+                address={user?.address || ""}
+                inboxRows={inboxRowsForConversations}
+                ownNames={ownedNameCandidates}
+                sentNames={allMailSentNames}
+                openedMessages={hashMapMailMessages}
+              />
+            </React.Suspense>
+          )}
           {shortcutsHelpOpen && (
             <React.Suspense fallback={null}>
               <ShortcutsHelpDialog

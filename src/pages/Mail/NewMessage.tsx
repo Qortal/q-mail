@@ -168,6 +168,10 @@ interface ComposePrefill {
   subject?: string;
   /** Open this stored draft (its key in qmail_compose_drafts_<address>). */
   draftKey?: string;
+  /** Everyone else it goes to, as Cc (a new topic in a group conversation). */
+  ccNames?: string[];
+  /** Added to the draft's key, so it is not mixed up with other new mail to the same name. */
+  draftScope?: string;
 }
 
 interface ThreadPublishResult {
@@ -300,6 +304,16 @@ interface NewMessageProps {
   recentInboxMessages?: any[];
   openedMessagesById?: Record<string, any>;
   composePrefill?: ComposePrefill | null;
+  /**
+   * Under an open conversation: To, Cc and From are one line until edited, a
+   * reply's Subject too, and the message answered (on screen above) is not
+   * repeated.
+   */
+  compact?: boolean;
+  /** How many files are attached: those are lost when the composer goes away. */
+  onAttachmentCount?: (count: number) => void;
+  /** Mail was published: the request Hub was given. */
+  onMailSent?: (request: any) => void;
   onThreadPublished?: (result: ThreadPublishResult) => void;
 }
 
@@ -379,6 +393,9 @@ export const NewMessage = ({
   recentInboxMessages = NO_MESSAGES,
   openedMessagesById,
   composePrefill = null,
+  compact = false,
+  onAttachmentCount,
+  onMailSent,
   onThreadPublished,
 }: NewMessageProps) => {
   const { name } = useParams();
@@ -417,6 +434,13 @@ export const NewMessage = ({
   // additive `cc` field of every copy.
   const [showCC, setShowCC] = useState<boolean>(false);
   const [ccNames, setCcNames] = useState<NameChip[]>([]);
+  // Names being looked up for Cc. The compact form shows no Cc row, so there
+  // Send waits for them: the mail must not leave without somebody.
+  const [ccLookups, setCcLookups] = useState(0);
+  // Those not in Cc (yet): saved with the draft, so reopening it looks again.
+  const [ccMissing, setCcMissing] = useState<string[]>([]);
+  const [draftCcPending, setDraftCcPending] = useState<string[]>([]);
+  const [compactDetailsOpen, setCompactDetailsOpen] = useState(false);
   // Names typed into Cc/Bcc but not added yet: Send waits for them.
   const [ccPending, setCcPending] = useState("");
   const [bccPending, setBccPending] = useState("");
@@ -465,6 +489,8 @@ export const NewMessage = ({
   const pendingDraftRef = useRef<StoredComposeDraft | null>(null);
   const skipNextDraftHydrationRef = useRef(false);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
+  // The draft save that is still waiting for a pause in the typing.
+  const pendingSaveRef = useRef<(() => void) | null>(null);
   // The footer the composer inserted (src/utils/mailFooter.ts) and for which
   // From name, so changing From swaps it while it is still as inserted.
   // null: nothing tracked (a stored draft, or a footer the user edited).
@@ -731,6 +757,7 @@ export const NewMessage = ({
       window.clearTimeout(timeout);
     };
   }, [resolvedTarget]);
+  const draftScope = composePrefill?.draftScope || "";
   const activeDraftKey = useMemo(() => {
     const senderName = fromName.trim();
     if (!user?.address || !senderName || resolvedTarget?.type !== "name")
@@ -740,8 +767,9 @@ export const NewMessage = ({
     // A reply keeps its own draft, Reply all another one; a new mail to the
     // same name keeps the old key.
     const replyToId = typeof replyTo?.id === "string" ? replyTo.id : "";
-    return composeDraftKey(senderName, targetName, replyToId, replyAll);
-  }, [fromName, replyAll, replyTo?.id, resolvedTarget, user?.address]);
+    const key = composeDraftKey(senderName, targetName, replyToId, replyAll);
+    return draftScope && !replyToId ? `${key}::${draftScope}` : key;
+  }, [draftScope, fromName, replyAll, replyTo?.id, resolvedTarget, user?.address]);
 
   useEffect(() => {
     if (allowAliasAndBcc) return;
@@ -869,6 +897,9 @@ export const NewMessage = ({
     bodyBaselineFrozenRef.current = false;
     hydratedDraftRef.current = false;
     initialCcRef.current = [];
+    setCcMissing([]);
+    setDraftCcPending([]);
+    pendingSaveRef.current = null;
     pendingDraftRef.current = null;
     skipNextDraftHydrationRef.current = false;
     footerRef.current = null;
@@ -975,6 +1006,8 @@ export const NewMessage = ({
       setBccNames(fields.bccNames);
       setShowCC(fields.showCC);
       setCcNames(fields.ccNames);
+      setCcMissing(storedDraft.ccPending ?? []);
+      setDraftCcPending(storedDraft.ccPending ?? []);
       setDraftSavedAt(storedDraft.updatedAt || null);
       window.setTimeout(() => {
         pendingDraftRef.current = null;
@@ -1099,18 +1132,14 @@ export const NewMessage = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replyTo]);
 
-  // Reply all: everyone from the original's to/cc (minus our own names and
-  // the sender) goes into Cc: a separate encrypted copy each, listed in `cc`.
-  useEffect(() => {
-    if (!replyTo || !replyAll) return;
-    const { others } = replyAllRecipients(replyTo, [
-      user?.name || "",
-      ...ownedNames,
-    ]);
-    if (!others.length) return;
-
+  // Looks the names up and adds them to Cc: a separate encrypted copy each,
+  // listed in `cc`. Returns the clean-up that drops a late answer.
+  const fillCc = (others: string[], purpose: string, forDraft = false): (() => void) => {
     let cancelled = false;
+    const tracked = compact || forDraft;
     setShowCC(true);
+    setCcLookups(count => count + 1);
+    if (tracked) setCcMissing(others);
     void (async () => {
       const resolved = await Promise.all(
         others.map(async nameToAdd => {
@@ -1121,9 +1150,13 @@ export const NewMessage = ({
           }
         })
       );
-      // A stored draft of this Reply all keeps its own Cc list.
-      if (cancelled || hydratedDraftRef.current) return;
+      if (cancelled) return;
+      setCcLookups(count => count - 1);
+      cancelled = true;
+      // A stored draft keeps its own Cc list.
+      if (hydratedDraftRef.current && !forDraft) return;
       const missing = others.filter((_, index) => !resolved[index]);
+      if (tracked) setCcMissing(missing);
       const chips: NameChip[] = resolved
         .filter((item): item is NonNullable<typeof item> => Boolean(item))
         .map(item => ({
@@ -1141,9 +1174,10 @@ export const NewMessage = ({
         return next;
       });
       if (missing.length) {
+        setCompactDetailsOpen(true);
         dispatch(
           setNotification({
-            msg: `Could not add to Reply all (name not found or no public key): ${missing.join(
+            msg: `Could not add to ${purpose} (name not found or no public key): ${missing.join(
               ", "
             )}`,
             names: missing,
@@ -1154,10 +1188,40 @@ export const NewMessage = ({
     })();
 
     return () => {
+      if (cancelled) return;
       cancelled = true;
+      setCcLookups(count => count - 1);
     };
+  };
+
+  // Reply all: everyone from the original's to/cc (minus our own names and
+  // the sender).
+  useEffect(() => {
+    if (!replyTo || !replyAll) return;
+    const { others } = replyAllRecipients(replyTo, [
+      user?.name || "",
+      ...ownedNames,
+    ]);
+    if (!others.length) return;
+    return fillCc(others, "Reply all");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replyAll, replyTo?.id]);
+
+  // A new topic in a group conversation goes to everyone in it.
+  useEffect(() => {
+    const others = composePrefill?.ccNames;
+    if (!others?.length) return;
+    return fillCc(others, "Cc");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composePrefill]);
+
+  // A draft saved before everyone was in Cc.
+  useEffect(() => {
+    if (!draftCcPending.length) return;
+    return fillCc(draftCcPending, "Cc", true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftCcPending]);
+  const waitsForCc = ccLookups > 0 && (compact || draftCcPending.length > 0);
 
   useEffect(() => {
     setRefusedForwardAttachments([]);
@@ -1297,6 +1361,8 @@ export const NewMessage = ({
     setBccNames(fields.bccNames);
     setShowCC(fields.showCC);
     setCcNames(fields.ccNames);
+    setCcMissing(storedDraft.ccPending ?? []);
+    setDraftCcPending(storedDraft.ccPending ?? []);
     setDraftSavedAt(storedDraft.updatedAt || null);
     window.setTimeout(() => {
       isHydratingDraftRef.current = false;
@@ -1323,10 +1389,12 @@ export const NewMessage = ({
   );
 
   useEffect(() => {
+    pendingSaveRef.current = null;
     if (!activeDraftKey || !user?.address || isHydratingDraftRef.current)
       return;
 
-    const timeout = window.setTimeout(() => {
+    const save = () => {
+      pendingSaveRef.current = null;
       const fromNameValue = fromName.trim();
       const toNameValue =
         resolvedTarget?.type === "name" ? resolvedTarget.label.trim() : "";
@@ -1355,6 +1423,7 @@ export const NewMessage = ({
         draft.ccNames = ccNames;
         draft.showCC = true;
       }
+      if (ccMissing.length) draft.ccPending = ccMissing;
       // Additive fields: attachment names only (bytes are never stored), and
       // which message a reply answers so the Drafts list can reopen it.
       if (attachments.length) {
@@ -1381,7 +1450,9 @@ export const NewMessage = ({
         deleteComposeDraft(user.address, openedDraftKeyRef.current);
         openedDraftKeyRef.current = null;
       }
-    }, 350);
+    };
+    pendingSaveRef.current = save;
+    const timeout = window.setTimeout(save, 350);
 
     return () => {
       window.clearTimeout(timeout);
@@ -1392,6 +1463,7 @@ export const NewMessage = ({
     attachments,
     bccNames,
     ccNames,
+    ccMissing,
     clearStoredDraft,
     composerHasContent,
     fromName,
@@ -1404,6 +1476,16 @@ export const NewMessage = ({
     user?.address,
     value,
   ]);
+
+  // The compact form is closed to read on: the last words typed are kept too.
+  // Sent or discarded, there is nothing left to save (resetComposerDraft).
+  useEffect(() => {
+    if (!compact) return;
+    return () => pendingSaveRef.current?.();
+  }, [compact]);
+  useEffect(() => {
+    onAttachmentCount?.(attachments.length);
+  }, [attachments.length, onAttachmentCount]);
 
   const replyPreviewText = useMemo(() => {
     if (!replyBodyText) return "- no message body -";
@@ -1776,6 +1858,7 @@ export const NewMessage = ({
   }
 
   const sendMail = () => {
+    if (waitsForCc) return;
     setComposeError(null);
     publishQDNResource().catch(() => {
       // Already reported inline and as a toast.
@@ -1865,6 +1948,13 @@ export const NewMessage = ({
     ? "Create Thread"
     : "Send Message";
 
+  // The rows the compact form leaves out carry this and are hidden together;
+  // anything unusual about the recipients brings them back.
+  const compactSummary =
+    compact &&
+    !(compactDetailsOpen || showAlias || showBCC || isGroupTarget || recipientCheck?.status === "missing");
+  const compactRow = compactSummary ? { "data-compact-row": "" } : undefined;
+
   const composerContent = (
     <>
       <InstanceListContainer
@@ -1883,6 +1973,10 @@ export const NewMessage = ({
           gap: "0.75rem"
         } : {
           gap: "1rem"
+        }, compact && {
+          padding: "0.25rem 1rem 0.5rem",
+          gap: "0.5rem",
+          "& [data-compact-row]": { display: "none" }
         }]}
       >
         <Box
@@ -1894,9 +1988,33 @@ export const NewMessage = ({
             gap: "0.75rem"
           } : {
             gap: "0.9rem"
+          }, compact && {
+            gap: "0.5rem"
           }]}
         >
-          <NewMessageInputRow>
+          {compactSummary && (
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
+              <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: "0.9rem", color: "var(--qmail-compose-muted)" }}>
+                To{" "}
+                {[resolvedTarget?.label || "…", ...ccNames.map(chip => chip.name)].map((name, index) => (
+                  <React.Fragment key={`${index}-${name}`}>
+                    {index > 0 && ", "}
+                    <NameText name={name} />
+                  </React.Fragment>
+                ))}
+                {waitsForCc ? ", …" : ""} · From <NameText name={fromName} />
+              </Typography>
+              <Button
+                size="small"
+                onClick={() => setCompactDetailsOpen(true)}
+                aria-label="Edit recipients and sender"
+                sx={{ minHeight: 44, textTransform: "none", flexShrink: 0 }}
+              >
+                Edit
+              </Button>
+            </Box>
+          )}
+          <NewMessageInputRow {...compactRow}>
             <NewMessageAliasContainer
               sx={{
                 width: "100%",
@@ -1996,7 +2114,7 @@ export const NewMessage = ({
             </NewMessageAliasContainer>
           </NewMessageInputRow>
 
-          <NewMessageInputRow>
+          <NewMessageInputRow {...compactRow}>
             <NewMessageAliasContainer
               sx={{
                 flex: 1,
@@ -2244,6 +2362,7 @@ export const NewMessage = ({
 
           {(isDirectorySearchLoading || isGroupTarget || recipientCheck) && (
             <Box
+              {...compactRow}
               role="status"
               aria-live="polite"
               sx={{
@@ -2357,7 +2476,7 @@ export const NewMessage = ({
           )}
 
           {allowAliasAndBcc && showCC && (
-            <NewMessageInputRow>
+            <NewMessageInputRow {...compactRow}>
               <NewMessageAliasContainer
                 sx={{
                   width: "100%",
@@ -2382,6 +2501,7 @@ export const NewMessage = ({
           )}
           {allowAliasAndBcc && showCC && (
             <Typography
+              {...compactRow}
               id="qmail-compose-cc-help"
               sx={{
                 fontSize: "0.875rem",
@@ -2434,7 +2554,7 @@ export const NewMessage = ({
           )}
 
           {/* Mail order: From, To, alias, Cc, Bcc, then Subject. */}
-          <NewMessageInputRow sx={{ width: "100%" }}>
+          <NewMessageInputRow sx={{ width: "100%" }} {...(replyTo ? compactRow : undefined)}>
             <Input
               id="standard-adornment-name"
               value={subject}
@@ -2442,6 +2562,8 @@ export const NewMessage = ({
                 setSubject(e.target.value);
               }}
               placeholder="Subject"
+              // A new topic starts with its subject.
+              autoFocus={compact && !replyTo && !composePrefill?.subject}
               disableUnderline
               autoComplete="off"
               autoCorrect="off"
@@ -2570,7 +2692,7 @@ export const NewMessage = ({
             gap: "0.75rem",
           }}
         >
-          {replyTo && (
+          {replyTo && !compact && (
             <Box
               sx={[{
                 border: "1px solid var(--qmail-shell-border)",
@@ -2726,6 +2848,8 @@ export const NewMessage = ({
               minHeight: "15rem"
             } : {
               minHeight: "18rem"
+            }, compact && {
+              minHeight: "9rem"
             }, {
               // A short frame (landscape, or the keyboard up) can't spare 15rem.
               [`@media ${SHORT_FRAME_MEDIA}`]: { minHeight: "6rem" }
@@ -2747,7 +2871,7 @@ export const NewMessage = ({
               placeholder={
                 replyTo ? "Write your reply here" : "Write your message here"
               }
-              autoFocus={Boolean(replyTo)}
+              autoFocus={Boolean(replyTo) || (compact && Boolean(composePrefill?.subject))}
               focusToken={replyTo?.id || null}
             />
           </Box>
@@ -2764,6 +2888,8 @@ export const NewMessage = ({
           padding: "0.6rem 0.75rem calc(env(safe-area-inset-bottom, 0px) + 0.6rem)"
         } : {
           padding: "0.85rem 2rem"
+        }, compact && {
+          padding: "0.5rem 1rem calc(env(safe-area-inset-bottom, 0px) + 0.5rem)"
         }]}
       >
         {composeError && (
@@ -2826,7 +2952,7 @@ export const NewMessage = ({
           <Button
             variant="contained"
             onClick={sendMail}
-            disabled={isOpenMultiplePublish}
+            disabled={isOpenMultiplePublish || waitsForCc}
             title="Ctrl+Enter (⌘+Enter on Mac) also sends"
             endIcon={
               isGroupTarget && !replyTo ? (
@@ -2887,6 +3013,10 @@ export const NewMessage = ({
         flexDirection: "column"
       } : {
         flexDirection: "row"
+      }, compact && {
+        // As tall as its content, up to what the conversation leaves it.
+        height: "auto",
+        flex: "0 1 auto"
       }]}
     >
       {!inlineMode && !hideButton && (
@@ -2904,14 +3034,14 @@ export const NewMessage = ({
       )}
       {inlineMode ? (
         <Box
-          sx={{
+          sx={[{
             display: "flex",
             flexDirection: "column",
             height: "100%",
             minHeight: 0,
             width: "100%",
             background: "var(--Mail-Background)",
-          }}
+          }, compact && { height: "auto", flex: "0 1 auto" }]}
         >
           {composerContent}
         </Box>
@@ -3000,6 +3130,7 @@ export const NewMessage = ({
               return;
             }
 
+            onMailSent?.(publishes);
             dispatch(
               setNotification({
                 msg: "Message sent",
