@@ -458,6 +458,49 @@ describe('sending from a conversation', () => {
     await waitFor(() => expect(onArchive).toHaveBeenCalledTimes(1))
   })
 
+  const typeInto = async (container: HTMLElement, text: string) => {
+    const editor = await waitFor(() => {
+      const node = container.querySelector('.ql-container')
+      if (!node) throw new Error('no editor yet')
+      return node as HTMLElement
+    })
+    act(() => void (Quill.find(editor) as Quill).insertText(0, text, 'user'))
+  }
+  const changeTo = async (value: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit recipients and sender' }))
+    fireEvent.change(await screen.findByPlaceholderText(/^Type a name( or|$)/), { target: { value } })
+  }
+
+  it('keeps the text and Cc of a reopened new topic when To changes', async () => {
+    setUp(group)
+    const view = renderFeed(opened('alice', 'bob', 'carol'))
+    fireEvent.click(screen.getByRole('button', { name: 'New topic' }))
+    await typeInto(view.container, 'Hotel ideas')
+    await waitFor(() => expect(screen.getByText('carol')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New topic' }))
+    await waitFor(() => expect(view.container.querySelector('.ql-editor')?.textContent).toContain('Hotel ideas'))
+    await changeTo('dave')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(view.container.querySelector('.ql-editor')?.textContent).toContain('Hotel ideas')
+    expect(view.container.querySelectorAll('.MuiChip-deleteIcon')).toHaveLength(2)
+  })
+
+  it('asks before text without a recipient is lost', async () => {
+    setUp([chat[0]])
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'New topic' }))
+    await changeTo('')
+    await typeInto(view.container, 'To whom')
+    const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft', hidden: true }))
+    close()
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }))
+    expect(view.container.querySelector('.ql-editor')?.textContent).toContain('To whom')
+    close()
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(view.container.querySelector('.ql-editor')).toBeNull())
+  })
+
   it('asks before attached files are lost', async () => {
     setUp([chat[0]])
     const onClose = vi.fn()

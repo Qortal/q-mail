@@ -14,12 +14,13 @@ import useConfirmationModal from "../../../hooks/useConfirmModal";
 import { headerFill } from "../../../hub-theme";
 import { ErrorState, ListSkeleton } from "../../../layout/states";
 import type { ComposePlan } from "./composePlan";
+import type { ComposerCloseGuard } from "../useComposerCloseGuard";
 import { recordSentMail } from "./conversationStore";
 
 const NewMessage = lazyNamed(() => import("../NewMessage"), "NewMessage");
 const ignore = () => undefined;
 
-/** Closes the composer, then does `then`. Asks first when attached files would be lost. */
+/** Closes the composer, then does `then`. Asks first when attached files, or text no draft can keep, would be lost. */
 export type LeaveComposer = (then?: () => void) => void;
 
 interface OpenComposerProps {
@@ -62,6 +63,7 @@ export function OpenComposer({ plan, ownNames, onClose, onLeaveChange }: OpenCom
     confirmLabel: "Close anyway",
     cancelLabel: "Keep writing",
   });
+  const guard = useRef<ComposerCloseGuard | null>(null);
   const [stayed, setStayed] = useState(0);
   const leave = useCallback<LeaveComposer>(
     then => {
@@ -69,8 +71,11 @@ export function OpenComposer({ plan, ownNames, onClose, onLeaveChange }: OpenCom
         onClose();
         then?.();
       };
-      if (!files.current) return go();
-      void askAboutFiles().then(confirmed => (confirmed ? go() : setStayed(count => count + 1)));
+      // Without a recipient there is no draft to keep the text.
+      const losesText = guard.current?.wouldLoseText();
+      if (!losesText && !files.current) return go();
+      const asked = losesText ? guard.current!.confirmDiscard() : askAboutFiles();
+      void asked.then(confirmed => (confirmed ? go() : setStayed(count => count + 1)));
     },
     [askAboutFiles, onClose]
   );
@@ -118,6 +123,7 @@ export function OpenComposer({ plan, ownNames, onClose, onLeaveChange }: OpenCom
             ownedNames={names}
             composePrefill={prefill}
             onAttachmentCount={setFiles}
+            closeGuardRef={guard}
             onMailSent={recordSentMail}
             onRequestClose={onClose}
           />

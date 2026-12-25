@@ -1493,8 +1493,8 @@ export const NewMessage = ({
       toName: storedDraft.toName,
       ccPending: storedDraft.ccPending ?? [],
       attachments: [],
-      // A reply's draft belongs to that reply, whoever it is addressed to.
-      restore: replyTo
+      // The draft of a reply or of a conversation belongs there, whoever it is addressed to.
+      restore: replyTo || draftScope
         ? null
         : restore ||
           (() => {
@@ -1536,6 +1536,7 @@ export const NewMessage = ({
     ccNames,
     composerHasContent,
     destinationName,
+    draftScope,
     forwardInfo,
     matchesStoredDraft,
     replyTo,
