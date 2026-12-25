@@ -36,6 +36,8 @@ export interface AliasScanPaging {
   complete: boolean;
   /** The last run stopped at the page cap. */
   stoppedAtCap: boolean;
+  /** Alias messages the node had no data for yet; later runs try them again. */
+  notOnNode?: number;
 }
 
 interface AliasesPageProps {
@@ -96,6 +98,7 @@ export const AliasesPage = ({
   }, [scanFinished, scanState.scannedCount, scanState.totalCount]);
 
   const maxPages = scanState.paging?.maxPages || ALIAS_SCAN_MAX_PAGES;
+  const notOnNode = scanState.paging?.notOnNode || 0;
   const maxResourcesPerRun = maxPages * ALIAS_SCAN_PAGE_SIZE;
 
   return (
@@ -267,8 +270,12 @@ export const AliasesPage = ({
             }}
           >
             {scanState.paging?.complete
-              ? "All Q-Mail resources have been scanned. The next run only checks new mail."
+              ? notOnNode > 0
+                ? "All Q-Mail resources have been read."
+                : "All Q-Mail resources have been scanned. The next run only checks new mail."
               : "Older mail has not been scanned yet. Scan more to continue where the last run stopped."}
+            {notOnNode > 0 &&
+              ` ${notOnNode} alias ${notOnNode === 1 ? "message is" : "messages are"} not on your node yet. Scan again later to check ${notOnNode === 1 ? "it" : "them"}.`}
             {scanCheckpointTimestamp > 0 &&
               ` Newest scanned: ${formatFullTimestamp(scanCheckpointTimestamp)}.`}
           </Typography>

@@ -23,15 +23,13 @@ import { setNotification } from "../../state/features/notificationsSlice";
 import { useModal } from "../../components/common/useModal";
 import useConfirmationModal from "../../hooks/useConfirmModal";
 import { OpenMail } from "./OpenMail";
-import { MAIL_SERVICE_TYPE, THREAD_SERVICE_TYPE } from "../../constants/mail";
+import { THREAD_SERVICE_TYPE } from "../../constants/mail";
 import { executeEvent } from "../../utils/events";
 import { GroupedMailboxList } from "./GroupedMailboxList";
 import { MailboxSearchBar } from "./MailboxSearchBar";
 import { useMailboxSearch } from "./useMailboxSearch";
 import {
-  base64ToUint8Array,
   objectToBase64,
-  uint8ArrayToObject,
 } from "../../utils/toBase64";
 import { readAutoApplyQdnState } from "../../utils/qdnStatePreference";
 import { formatFullTimestamp } from "../../utils/time";
@@ -151,12 +149,16 @@ import {
   ALIAS_SCAN_MAX_PAGES,
   ALIAS_SCAN_SEARCH_TTL_MS,
   aliasScanSearchParams,
+  inspectAliasScanCandidate,
   readAliasScanCheckpointFromStorage,
+  readAliasScanRetryFromStorage,
   readAliasScanSeenFromStorage,
   runAliasScanPass,
   writeAliasScanCheckpointToStorage,
+  writeAliasScanRetryToStorage,
   writeAliasScanSeenToStorage,
   type AliasScanCheckpoint,
+  type AliasScanRetry,
 } from "./aliasScan";
 import {
   decisionOf,
@@ -565,6 +567,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     maxPages: ALIAS_SCAN_MAX_PAGES,
     complete: false,
     stoppedAtCap: false,
+    notOnNode: 0,
   });
   const [ownedInboxNames, setOwnedInboxNames] = useState<string[]>([]);
   const [ownedSentNames, setOwnedSentNames] = useState<string[]>([]);
@@ -1467,6 +1470,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       ...previous,
       complete: Boolean(checkpoint?.complete),
       stoppedAtCap: false,
+      notOnNode: readAliasScanRetryFromStorage(watchedAliasOwnerAddress).length,
     }));
     setIsAliasScanCancelRequested(false);
     aliasScanCancelRequestedRef.current = false;
@@ -1889,10 +1893,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   }, []);
 
   const persistAliasScanCheckpoint = useCallback(
-    (ownerAddress: string, checkpoint: AliasScanCheckpoint, seen: string[]) => {
+    (ownerAddress: string, checkpoint: AliasScanCheckpoint, seen: string[], retry: AliasScanRetry[]) => {
       if (!ownerAddress) return;
       writeAliasScanCheckpointToStorage(ownerAddress, checkpoint);
       writeAliasScanSeenToStorage(ownerAddress, seen);
+      writeAliasScanRetryToStorage(ownerAddress, retry);
       if (ownerAddress === watchedAliasOwnerAddress) {
         setAliasScanCheckpointTimestamp(checkpoint.lastProcessedTimestamp);
       }
@@ -1969,6 +1974,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       const result = await runAliasScanPass({
         checkpoint,
         seen: readAliasScanSeenFromStorage(ownerAddress),
+        retry: readAliasScanRetryFromStorage(ownerAddress),
         ownedNames: ownedNameSet,
         knownAliases,
         maxPages: ALIAS_SCAN_MAX_PAGES,
@@ -1976,21 +1982,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           searchResources(aliasScanSearchParams(offset, limit), {
             ttlMs: ALIAS_SCAN_SEARCH_TTL_MS,
           }),
-        inspect: async candidate => {
-          const encryptedData = await qortalRequest({
-            action: "FETCH_QDN_RESOURCE",
-            name: candidate.name,
-            service: MAIL_SERVICE_TYPE,
-            identifier: candidate.identifier,
-            encoding: "base64",
-          });
-          const decryptRequestBody: any = {
-            action: "DECRYPT_DATA",
-            encryptedData,
-          };
-          const decryptedData = await qortalRequest(decryptRequestBody);
-          return uint8ArrayToObject(base64ToUint8Array(decryptedData));
-        },
+        inspect: inspectAliasScanCandidate,
         isCancelled: () => aliasScanCancelRequestedRef.current,
         onProgress: progress => {
           setAliasScanScannedCount(progress.pagesFetched);
@@ -2004,14 +1996,15 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             `Page ${progress.pagesFetched} of ${progress.maxPages}: ${progress.resourcesWalked} resources read, ${progress.candidatesChecked} alias messages checked`
           );
         },
-        onCheckpoint: (nextCheckpoint, seen) =>
-          persistAliasScanCheckpoint(ownerAddress, nextCheckpoint, seen),
+        onCheckpoint: (nextCheckpoint, seen, retry) =>
+          persistAliasScanCheckpoint(ownerAddress, nextCheckpoint, seen, retry),
       });
 
       setAliasScanPaging(previous => ({
         ...previous,
         complete: result.checkpoint.complete,
         stoppedAtCap: result.stoppedBy === "cap",
+        notOnNode: result.retry.length,
       }));
 
       const newlyDiscoveredAliases = Array.from(result.discoveredAliases.values());

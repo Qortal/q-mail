@@ -56,6 +56,14 @@ describe('AliasesPage alias scan (N9)', () => {
     expect(screen.getByTestId('alias-scan-coverage').textContent).toMatch(/All Q-Mail resources have been scanned/)
   })
 
+  it('says when some alias messages could not be read yet', () => {
+    const paging = { ...baseScanState.paging, complete: true, stoppedAtCap: false, notOnNode: 3 }
+    renderPage({ paging })
+    const text = screen.getByTestId('alias-scan-coverage').textContent
+    expect(text).toMatch(/3 alias messages are not on your node yet\. Scan again later to check them\./)
+    expect(text).not.toMatch(/only checks new mail/)
+  })
+
   it('names the progress bar and fills it when a run reached the end of the index', () => {
     renderPage({ scannedCount: 2, paging: { ...baseScanState.paging, resourcesWalked: 51, complete: true, stoppedAtCap: false } })
     const bar = screen.getByRole('progressbar', { name: 'Alias scan progress' })
