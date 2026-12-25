@@ -28,6 +28,8 @@ export interface FetchMailOptions {
   /** How many of NOT_YET_RETRY_DELAYS_MS to use when the node has not got the data yet (default 0: one try). */
   retries?: number
   sleep?: (ms: number) => Promise<void>
+  /** Keeps the fetched body between calls for one message, so trying another key does not fetch it again. */
+  fetched?: { body?: string }
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -89,6 +91,7 @@ export const fetchAndEvaluateMail = async (
   const sleep = options.sleep ?? defaultSleep
 
   const fetchBody = async (user: string, messageIdentifier: string): Promise<string> => {
+    if (options.fetched?.body !== undefined) return options.fetched.body
     let attempt = 0
     for (;;) {
       try {
@@ -99,6 +102,7 @@ export const fetchAndEvaluateMail = async (
           identifier: messageIdentifier,
           encoding: 'base64'
         })
+        if (options.fetched) options.fetched.body = res
         return res
       } catch (error) {
         if (attempt >= retries || !isNotYetAvailable(error)) throw error
