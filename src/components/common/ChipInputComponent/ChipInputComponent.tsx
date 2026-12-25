@@ -10,7 +10,7 @@ export interface NameChip {
 }
 interface ChipInputComponentProps {
   chips: NameChip[];
-  setChips: (val: NameChip[]) => void;
+  setChips: React.Dispatch<React.SetStateAction<NameChip[]>>;
   placeholder?: string;
   /** Accessible name of the text field, e.g. "Cc name". */
   inputLabel?: string;
@@ -86,14 +86,15 @@ export const ChipInputComponent = ({
         );
         return;
       }
-      setChips([
-        ...chips,
-        {
-          name: lookup.name,
-          publicKey,
-          address: lookup.address,
-        },
-      ]);
+      const added: NameChip = {
+        name: lookup.name,
+        publicKey,
+        address: lookup.address,
+      };
+      // Names may have been added during the check (Reply all does): keep them.
+      setChips(current =>
+        current.some(item => normalize(item?.name || "") === normalize(added.name)) ? current : [...current, added]
+      );
       setInputValue("");
     } catch {
       setError("The name could not be checked. Check your connection and try again.");
@@ -103,7 +104,7 @@ export const ChipInputComponent = ({
   };
 
   const handleDeleteChip = (chipToDelete: string) => () => {
-    setChips(chips.filter(chip => chip.name !== chipToDelete));
+    setChips(current => current.filter(chip => chip.name !== chipToDelete));
   };
 
   return (
