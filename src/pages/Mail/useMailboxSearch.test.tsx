@@ -185,6 +185,22 @@ describe('useMailboxSearch', () => {
     expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(0)
   })
 
+  it('fetches a sent message that was deleted once, and never matches its placeholder', async () => {
+    const store = makeStore()
+    mockDecrypts({})
+    mockQortalAction('DECRYPT_DATA', encode({ createdAt: 1, version: 1, attachments: [], generalData: { deleted: true }, subject: '__qmail_deleted__', textContentV2: '' }))
+    const id = '_mail_qortal_qmail_bob_abc123_mail_s2'
+    const messages = [message(id, 'alice', 9)]
+    const { result } = renderHook(
+      () => useMailboxSearch({ messages, query: 'deleted', mailboxType: 'sent', username: 'alice', bodyLimit: 5, debounceMs: 1 }),
+      { wrapper: wrapperFor(store) }
+    )
+    await waitFor(() => expect(result.current.status).toMatchObject({ active: false, complete: true, terms: ['deleted'] }))
+    expect(result.current.results).toEqual([])
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(1)
+    expect(store.getState().mail.hashMapMailMessages[id]).toMatchObject({ deleted: true })
+  })
+
   it('uses the mailbox tag of each row for sent rows in a mixed list', async () => {
     const store = makeStore()
     mockDecrypts({})

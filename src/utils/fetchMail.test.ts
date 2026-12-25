@@ -42,6 +42,20 @@ describe('fetchAndEvaluateMail', () => {
     expect(qortalCalls('DECRYPT_DATA')).toHaveLength(0)
   })
 
+  it.each([
+    { subject: '__qmail_deleted__' },
+    { subject: '', generalData: { deleted: true, deletedAt: 5, thread: [], threadV2: [] } },
+  ])('reports the placeholder of a deleted sent message as deleted, and saves no subject (%o)', async (fields) => {
+    mockQortalAction('FETCH_QDN_RESOURCE', 'ENC')
+    mockQortalAction('DECRYPT_DATA', btoa(JSON.stringify({ ...mailJson, textContentV2: '', ...fields })))
+    const saved: any[] = []
+    const res = await fetchAndEvaluateMail(row, (v) => saved.push(v), 'bob')
+    expect(res).toEqual({ ...row.content, isValid: false, deleted: true, id: row.messageIdentifier, user: 'alice' })
+    expect(saved).toEqual([res])
+    expect(localStorage.getItem('qmail_persistance_bob')).toBeNull()
+    expect(qortalCalls('ENCRYPT_DATA')).toHaveLength(0)
+  })
+
   it('keeps the attachments\' names in the subject cache, encrypted, and adds them to an entry from before', async () => {
     localStorage.clear()
     const withFiles = { ...mailJson, attachments: [{ originalFilename: 'plan.pdf' }, { filename: 'x.png' }] }

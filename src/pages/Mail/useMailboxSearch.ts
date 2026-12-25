@@ -246,6 +246,8 @@ export const useMailboxSearch = ({
             decryptedPayload = result;
             break;
           }
+          // Removed by its sender: another key will not change that.
+          if (result?.deleted) break;
         } catch {
           // Try the next candidate; the row keeps its metadata text.
         }

@@ -128,6 +128,26 @@ describe('OpenMail', () => {
     expect(handleClose).toHaveBeenCalledWith()
   })
 
+  it('says the same for a message its sender deleted in Q-Mail, and counts it as read', async () => {
+    mockQortalAction('GET_QDN_RESOURCE_STATUS', { status: 'READY' })
+    mockQortalAction('FETCH_QDN_RESOURCE', 'ENC')
+    mockQortalAction('DECRYPT_DATA', btoa(JSON.stringify({ ...mailJson, subject: '__qmail_deleted__', textContentV2: '', generalData: { deleted: true, deletedAt: 5, thread: [], threadV2: [] } })))
+    const removed = { ...fileInfo, identifier: '_mail_qortal_qmail_bob_abc123_mail_x3' }
+    store.dispatch(upsertMessages([{ id: removed.identifier, user: 'alice', createdAt: 3 }]))
+    const handleClose = vi.fn()
+    wrap(<OpenMail open handleClose={handleClose} fileInfo={removed} />)
+    await tick(0)
+    await tick(0)
+    expect(screen.getByText('This message was removed by its sender')).toBeTruthy()
+    expect(handleClose).not.toHaveBeenCalled()
+    const { mail } = store.getState()
+    expect(mail.mailMessages.some((m: any) => m.id === removed.identifier)).toBe(false)
+    expect(mail.hashMapMailMessages[removed.identifier]).toMatchObject({ deleted: true, isValid: false })
+    expect(mail.hashMapMailMessages[removed.identifier]?.subject).toBeUndefined()
+    // The node still lists it on the next start: it must not come back as unread.
+    expect(mail.readState[removed.identifier]).toBeGreaterThan(0)
+  })
+
   it('starts over for the next message instead of keeping the last one\'s outcome', async () => {
     const other = { ...fileInfo, identifier: '_mail_qortal_qmail_bob_abc123_mail_x2' }
     mockQortalAction('GET_QDN_RESOURCE_STATUS', (req: Record<string, any>) =>

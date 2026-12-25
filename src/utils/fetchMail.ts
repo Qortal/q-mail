@@ -62,6 +62,18 @@ export function isDeletedBody(body: unknown): boolean {
   }
 }
 
+// SENT_DELETED_TITLE in utils/sentIndex.ts. Importing it from there pulls the
+// Sent view's code into the main chunk (395 → 507 kB), so it is repeated here.
+const TOMBSTONE_SUBJECT = '__qmail_deleted__'
+
+/**
+ * The tombstone Q-Mail publishes over a sent message its sender deleted
+ * (data contract §11): it decrypts, with subject `__qmail_deleted__`,
+ * `generalData.deleted` and no body.
+ */
+export const isTombstoneMessage = (message: any): boolean =>
+  message?.subject === TOMBSTONE_SUBJECT || message?.generalData?.deleted === true
+
 /**
  * Fetches and decrypts one MAIL_PRIVATE message (the original app's exact
  * call shapes: FETCH_QDN_RESOURCE base64 → GET_NAME_DATA/GET_ACCOUNT_DATA
@@ -71,7 +83,8 @@ export function isDeletedBody(body: unknown): boolean {
  *
  * - `isValid: true` with the decrypted fields;
  * - `unableToDecrypt: true` when it was not encrypted to this key;
- * - `deleted: true` when the sender removed it (a "D" body);
+ * - `deleted: true` when the sender removed it (a "D" body, or Q-Mail's
+ *   tombstone);
  * - `fetchError` (+ `notAvailable: true` once the retries are used up) when
  *   the node could not provide it.
  *
@@ -154,6 +167,11 @@ export const fetchAndEvaluateMail = async (
       }
       const decryptToUnit8Array = base64ToUint8Array(resDecrypt)
       const responseData = uint8ArrayToObject(decryptToUnit8Array)
+      if (isTombstoneMessage(responseData)) {
+        obj = { ...obj, deleted: true, id: messageIdentifier, user }
+        if (saveToHash) saveToHash(obj)
+        return obj
+      }
       if (checkStructureMailMessages(responseData)) {
         obj = {
           ...content,
