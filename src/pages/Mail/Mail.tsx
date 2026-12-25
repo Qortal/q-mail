@@ -1439,7 +1439,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         const reference = { name: draft.replyTo.user, identifier: draft.replyTo.id, service: MAIL_SERVICE_TYPE };
         const found = await Promise.race([
           import("./earlierMessages")
-            .then(({ loadEarlierMessage }) => loadEarlierMessage(reference, { ownNames: ownedNameCandidates, retries: 0 }))
+            .then(({ loadEarlierMessage }) => loadEarlierMessage(reference, { ownNames: ownedNameCandidates, retries: 0, waitForDownload: false }))
             .catch(() => null),
           new Promise<null>(resolve => window.setTimeout(() => resolve(null), 5000)),
         ]);

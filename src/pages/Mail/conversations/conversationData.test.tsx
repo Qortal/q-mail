@@ -106,6 +106,16 @@ describe('the body queue', () => {
     }
   })
 
+  it('does not let mail the node is still downloading hold up mail it has', async () => {
+    mockQortalAction('GET_QDN_RESOURCE_STATUS', { status: 'DOWNLOADING' })
+    const [first, second, here] = ['x1', 'x2', 'x3'].map(sendId => row('alice', 'me', sendId))
+    resources[here.id] = mail('Here')
+    requestBodies([first, second, here], ['me'])
+    await waitFor(() => expect(bodyOfRow(here)?.status).toBe('loaded'))
+    expect(bodyOfRow(first)?.status).toBe('retrying')
+    expect(qortalCalls('GET_QDN_RESOURCE_STATUS')).toHaveLength(0)
+  })
+
   it('does not try again after the view was turned off', async () => {
     vi.useFakeTimers()
     try {

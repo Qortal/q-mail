@@ -239,6 +239,8 @@ export const settledEarlierLoad = (reference: EarlierReference): EarlierLoad | u
 
 export interface LoadEarlierOptions extends FetchMailOptions {
   ownNames?: string[];
+  /** false: a message the node hasn't got is "unavailable" at once, for callers that ask again themselves. */
+  waitForDownload?: boolean;
 }
 
 /**
@@ -265,7 +267,7 @@ export function loadEarlierMessage(reference: EarlierReference, options: LoadEar
   const run = (async (): Promise<EarlierLoad> => {
     let outcome = await attempt();
     // Waits without a slot, so messages the node already has go first.
-    if (outcome.status === "unavailable" && (await waitForDownload(reference, options.sleep))) {
+    if (options.waitForDownload !== false && outcome.status === "unavailable" && (await waitForDownload(reference, options.sleep))) {
       outcome = await attempt();
     }
     if (outcome.status !== "unavailable" && outcome.status !== "failed") settled.set(key, outcome);

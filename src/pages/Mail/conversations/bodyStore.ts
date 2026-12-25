@@ -79,7 +79,7 @@ async function run(job: Job, startedIn: number): Promise<void> {
   const outcome = await loadEarlierMessage(
     { name: job.row.user, identifier: job.row.id, service: MAIL_SERVICE_TYPE },
     // Waiting for peers happens here, outside the loader's two slots.
-    { ownNames: job.ownNames, retries: 0 }
+    { ownNames: job.ownNames, retries: 0, waitForDownload: false }
   );
   if (startedIn !== generation) return;
   running -= 1;
