@@ -286,7 +286,7 @@ export function SettingsPage() {
           <FormControlLabel
             sx={{ m: 0, justifyContent: 'space-between', minHeight: 44 }}
             labelPlacement="start"
-            label="Authenticate on startup"
+            label="Sign in on startup"
             control={
               <Switch
                 checked={state.settings.authOnStartup}
