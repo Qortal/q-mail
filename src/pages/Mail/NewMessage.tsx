@@ -464,6 +464,9 @@ export const NewMessage = ({
   const openedDraftKeyRef = useRef<string | null>(null);
   const pendingDraftRef = useRef<StoredComposeDraft | null>(null);
   const skipNextDraftHydrationRef = useRef(false);
+  // The prefill already applied: a new list of owned names or joined groups
+  // must not reset what the user has written since.
+  const appliedPrefillRef = useRef<ComposePrefill | null>(null);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
   // The footer the composer inserted (src/utils/mailFooter.ts) and for which
   // From name, so changing From swaps it while it is still as inserted.
@@ -943,7 +946,8 @@ export const NewMessage = ({
   }, [isFromToName]);
 
   useEffect(() => {
-    if (!composePrefill) return;
+    if (!composePrefill || appliedPrefillRef.current === composePrefill) return;
+    appliedPrefillRef.current = composePrefill;
 
     resetComposerDraft();
     lastLoadedDraftKeyRef.current = null;
@@ -1026,6 +1030,9 @@ export const NewMessage = ({
         });
         return;
       }
+      // Not in the joined groups (yet): the name resolves once they load.
+      setSelectedTargetOption(null);
+      return;
     }
 
     setSelectedTargetOption({
