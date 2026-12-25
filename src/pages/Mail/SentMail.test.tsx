@@ -164,6 +164,39 @@ describe('SentMail', () => {
       await waitFor(() => expect(JSON.stringify(store.getState().notifications)).toContain('Open it once, then try deleting again.'))
       expect(publish).not.toHaveBeenCalled()
     })
+
+    it('publishes nothing when the opened message could not be decrypted, even if the alias is a registered name', async () => {
+      const store = makeStore()
+      mockQortalAction('GET_NAME_DATA', (request: any) => ({ name: request.name, owner: 'QStranger' }))
+      store.dispatch(
+        addToHashMapMail({ id: aliasMail.identifier, user: 'alice', to: 'shop', isValid: false, unableToDecrypt: true })
+      )
+      renderSent(store, <SentMail instanceNames={['alice']} onOpen={async () => {}} />)
+      await deleteIt()
+      await waitFor(() => expect(JSON.stringify(store.getState().notifications)).toMatch(/Open it once|Sent message deleted/))
+      expect(publish).not.toHaveBeenCalled()
+    })
+  })
+
+  it('deletes mail sent to a name even if it could not be decrypted, encrypted to the owner its identifier points at', async () => {
+    const store = makeStore()
+    mockFetchRoute(/query=_mail_qortal_qmail_/, [sentTo('bob', 'bbb111', 1)])
+    mockFetchRoute(/query=qortal_qmail_&/, [])
+    mockQortalAction('GET_NAME_DATA', { name: 'bob', owner: 'QBobbbb111' })
+    mockQortalAction('SEARCH_NAMES', [{ name: 'bob', owner: 'QBobbbb111' }])
+    mockQortalAction('GET_ACCOUNT_DATA', (request: any) => ({ publicKey: `PK_${request.address}` }))
+    const publish = vi.fn((_request: any) => true)
+    mockQortalAction('PUBLISH_MULTIPLE_QDN_RESOURCES', publish)
+    // Opened, but it could not be decrypted: the identifier is enough.
+    store.dispatch(
+      addToHashMapMail({ id: sentTo('bob', 'bbb111', 1).identifier, user: 'alice', to: 'bob', isValid: false, unableToDecrypt: true })
+    )
+    renderSent(store, <SentMail instanceNames={['alice']} onOpen={async () => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete sent message' }))
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(publish).toHaveBeenCalledTimes(1))
+    expect(publish.mock.calls[0][0].publicKeys).toEqual(['PK_QBobbbb111'])
   })
 
   it('shows the empty state with Compose', async () => {

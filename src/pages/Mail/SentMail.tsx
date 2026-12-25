@@ -140,12 +140,11 @@ const resolveRecipientFromCachedMessage = async (
   hashMapMailMessages: Record<string, any>
 ): Promise<ResolvedRecipientInfo | null> => {
   const cachedMessage = hashMapMailMessages?.[messageIdentifier]
-  if (!cachedMessage) return null
+  // Only a decrypted message names its recipient. Without that, the entry just
+  // has the opener's "to" label, which is the alias for mail sent to one.
+  if (!cachedMessage?.isValid || cachedMessage.unableToDecrypt) return null
 
-  const recipientName =
-    toStringOrEmpty(cachedMessage?.recipient) ||
-    toStringOrEmpty(cachedMessage?.to)
-
+  const recipientName = toStringOrEmpty(cachedMessage.recipient)
   if (!recipientName) return null
 
   return resolveName(recipientName)
