@@ -503,6 +503,38 @@ export const ownedNamesWithAddressMail = async (
   }
 };
 
+/**
+ * Which of these owned names (without mail so far) got by-address mail lately:
+ * one search of the newest 20 for the address, for the poll.
+ */
+export const ownedNamesWithRecentMail = async (
+  names: string[],
+  ownerAddress: string
+): Promise<string[]> => {
+  const suffix = typeof ownerAddress === "string" ? ownerAddress.trim().slice(-6) : "";
+  if (!suffix || !names.length) return [];
+  try {
+    const rows = await searchResources(
+      {
+        mode: "ALL",
+        service: MAIL_SERVICE_TYPE,
+        query: `_${suffix}_mail_`,
+        limit: 20,
+        includemetadata: "false",
+        reverse: "true",
+        excludeblocked: "true",
+      },
+      { ttlMs: 0 }
+    );
+    return names.filter(name => {
+      const byAddress = getOwnedNameInboxQueries(name, ownerAddress)[0];
+      return rows.some(item => typeof item?.identifier === "string" && byAddress?.matches(item.identifier));
+    });
+  } catch {
+    return [];
+  }
+};
+
 /** A thread header's group id: `qortal_qmail_thread_group<id>_<token>`. */
 const THREAD_HEADER_GROUP = /^qortal_qmail_thread_group(\d+)_/;
 
