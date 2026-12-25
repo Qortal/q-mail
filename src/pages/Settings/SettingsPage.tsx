@@ -8,6 +8,7 @@ import {
   Avatar,
   Box,
   Button,
+  Chip,
   Divider,
   FormControlLabel,
   IconButton,
@@ -35,6 +36,7 @@ import {
   writeAutoApplyQdnState,
 } from '../../utils/qdnStatePreference';
 import { useShowGroupThreads, writeShowGroupThreads } from '../../utils/threadsPreference';
+import { useConversationView, writeConversationView } from '../../utils/conversationViewPreference';
 import packageJson from '../../../package.json';
 import { ChangelogDialog } from './ChangelogDialog';
 import { PUBLISH_STATE_TITLE, PublishStateMessage } from '../../components/common/PublishStateMessage';
@@ -146,6 +148,7 @@ export function SettingsPage() {
   const identityKey = user?.address || user?.name || '';
   const [autoApplyQdnState, setAutoApplyQdnState] = useState(() => readAutoApplyQdnState(identityKey));
   const showGroupThreads = useShowGroupThreads(user?.address);
+  const conversationView = useConversationView(user?.address);
 
   useEffect(() => {
     setAutoApplyQdnState(readAutoApplyQdnState(identityKey));
@@ -309,6 +312,30 @@ export function SettingsPage() {
                 checked={showGroupThreads}
                 onChange={(event) => writeShowGroupThreads(user?.address, event.target.checked)}
                 slotProps={{ input: { 'aria-label': 'Show group threads' } }}
+              />
+            }
+          />
+          <FormControlLabel
+            sx={{ m: 0, justifyContent: 'space-between', minHeight: 44, gap: 2 }}
+            labelPlacement="start"
+            disabled={!user?.address}
+            label={
+              <Box sx={{ minWidth: 0 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                  <Typography sx={{ fontWeight: 500 }}>Conversation view</Typography>
+                  <Chip label="Beta" size="small" variant="outlined" color="primary" sx={{ height: 24, fontSize: '0.875rem' }} />
+                </Box>
+                <Typography variant="body2" color="text.secondary">
+                  Your inbox as chats: one conversation per person or group, with each subject as a topic. Your mail stays
+                  the same, and you can switch back at any time.
+                </Typography>
+              </Box>
+            }
+            control={
+              <Switch
+                checked={conversationView}
+                onChange={(event) => writeConversationView(user?.address, event.target.checked)}
+                slotProps={{ input: { 'aria-label': 'Conversation view (beta)' } }}
               />
             }
           />

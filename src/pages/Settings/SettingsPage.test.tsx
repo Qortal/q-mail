@@ -209,6 +209,23 @@ describe('SettingsPage group threads', () => {
   })
 })
 
+describe('SettingsPage conversation view', () => {
+  beforeEach(() => window.localStorage.clear())
+
+  it('is an opt-in beta for this account, on this device', () => {
+    renderSettings()
+    const toggle = () => screen.getByRole('switch', { name: 'Conversation view (beta)' }) as HTMLInputElement
+    expect(toggle().checked).toBe(false)
+    expect(screen.getByText('Beta')).toBeTruthy()
+    fireEvent.click(toggle())
+    expect(toggle().checked).toBe(true)
+    expect(window.localStorage.getItem('qmail_conversation_view_QAddress1')).toBe('true')
+    fireEvent.click(toggle())
+    expect(toggle().checked).toBe(false)
+    expect(window.localStorage.getItem('qmail_conversation_view_QAddress1')).toBeNull()
+  })
+})
+
 describe('SettingsPage footer', () => {
   const storedFooter = () => JSON.parse(window.localStorage.getItem('qmail_footer_QAddress1') || 'null')
 
