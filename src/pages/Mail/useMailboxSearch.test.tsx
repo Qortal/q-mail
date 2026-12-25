@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { Provider } from 'react-redux'
+import { useMemo } from 'react'
+import { Provider, useSelector } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import authReducer, { addUser } from '../../state/features/authSlice'
 import globalReducer from '../../state/features/globalSlice'
@@ -10,6 +11,7 @@ import blogReducer from '../../state/features/blogSlice'
 import { mockQortalAction, qortalCalls } from '../../test/setup'
 import { primeDecryptedSubject, resetSubjectCache } from '../../utils/subjectCache'
 import { useMailboxSearch } from './useMailboxSearch'
+import { tagForMailbox } from './mailSearch'
 import { describeSearchStatus } from './MailboxSearchBar'
 
 function makeStore() {
@@ -59,6 +61,28 @@ describe('useMailboxSearch', () => {
   })
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it.each([
+    ['rebuilt', (row: any) => row],
+    ['tagged again', (row: any) => tagForMailbox(row, { kind: 'inbox' })],
+  ])('searches each body once when the list is %s after every decrypt', async (_name, copy) => {
+    const store = makeStore()
+    const rows = Array.from({ length: 12 }, (_, i) => message(`m${i}`, 'bob', 100 - i))
+    mockDecrypts({ m3: 'lighthouse' })
+    const { result } = renderHook(
+      () => {
+        const hashMap = useSelector((state: any) => state.mail.hashMapMailMessages)
+        const messages = useMemo(() => rows.filter((row) => !hashMap[row.id]?.deleted).map(copy), [hashMap])
+        return useMailboxSearch({ messages, query: 'lighthouse', username: 'alice', bodyLimit: 8, debounceMs: 0 })
+      },
+      { wrapper: wrapperFor(store) }
+    )
+    await waitFor(() => expect(result.current.status).toMatchObject({ active: false, scanned: 8, pending: 4 }))
+    expect(result.current.results.map((row: any) => row.id)).toEqual(['m3'])
+    const fetched = qortalCalls('FETCH_QDN_RESOURCE').map((request) => request.identifier)
+    expect(fetched).toHaveLength(8)
+    expect(new Set(fetched).size).toBe(8)
   })
 
   it('decrypts saved subjects the rows have not shown yet once a query is typed, not before', async () => {
