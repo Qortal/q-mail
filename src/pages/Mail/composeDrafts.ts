@@ -52,6 +52,8 @@ export interface StoredComposeDraft {
   groupName?: string;
   threadId?: string | null;
   threadTitle?: string;
+  /** Additive, thread posts: the text is more than the quote Reply puts in. */
+  written?: boolean;
 }
 
 export interface ComposeDraftListItem {
@@ -177,6 +179,7 @@ export function sanitizeComposeDraft(value: unknown): StoredComposeDraft | null 
   if (typeof draft.groupName === "string" && draft.groupName.trim()) sanitized.groupName = draft.groupName.trim();
   if (typeof draft.threadId === "string" && draft.threadId.trim()) sanitized.threadId = draft.threadId.trim();
   if (typeof draft.threadTitle === "string") sanitized.threadTitle = draft.threadTitle;
+  if (draft.written) sanitized.written = true;
   return sanitized;
 }
 
@@ -290,6 +293,31 @@ export function draftSnippet(value: unknown, maxLength = 120): string {
     .replace(/\s+/g, " ")
     .trim();
   return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
+}
+
+/** The visible text of a body without any spacing, to compare what the editor rewrote. */
+const bareText = (html: string): string =>
+  (new DOMParser().parseFromString(html, "text/html").body.textContent || "").replace(/\s+/g, "");
+
+/** Whether a thread post's body is only the quote Reply put in, nothing added. */
+export const isOnlyQuote = (value: string, quoteHtml: string): boolean =>
+  Boolean(quoteHtml) && !/<img\b/i.test(value) && bareText(value) === bareText(quoteHtml);
+
+/**
+ * The body when Reply opens a thread that has a stored draft: the draft, then
+ * the new quote unless the draft has it already. An earlier quote that was
+ * stored without an answer makes way for the new one.
+ */
+export function threadDraftWithQuote(draft: StoredComposeDraft, quoteHtml: string): string {
+  if (!quoteHtml || bareText(draft.value).includes(bareText(quoteHtml))) return draft.value;
+  const outsideQuotes = draft.value.replace(/<blockquote[^>]*>[\s\S]*?<\/blockquote>/gi, "");
+  const isUnansweredQuote =
+    !draft.written &&
+    !draft.attachments?.length &&
+    /^\s*<blockquote[^>]*>On [^<]* wrote:<\/blockquote>/i.test(draft.value) &&
+    !/<img\b/i.test(outsideQuotes) &&
+    !bareText(outsideQuotes);
+  return isUnansweredQuote ? quoteHtml : `${draft.value}${quoteHtml}`;
 }
 
 /** Calls `listener` whenever drafts change in this tab or another one. */

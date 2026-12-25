@@ -39,9 +39,11 @@ import { MultiplePublish } from "../../components/common/MultiplePublish/Multipl
 import {
   createComposeDraftId,
   deleteComposeDraft,
+  isOnlyQuote,
   readComposeDrafts,
   saveComposeDraft,
   threadDraftKey,
+  threadDraftWithQuote,
   type StoredComposeDraft,
 } from "./composeDrafts";
 const uid = new ShortUniqueId();
@@ -81,6 +83,11 @@ export const NewThread = ({
   // The MAIL thread header goes out after the post batch succeeds (Bugs #21).
   const pendingThreadHeaderRef = useRef<any>(null);
   const isHydratingDraftRef = useRef(false);
+  // The quote Reply opened the composer with: a stored draft is loaded
+  // together with it, and on its own it is not worth a draft.
+  const replyQuoteRef = useRef("");
+  // Something was added since Reply opened the composer.
+  const answerStartedRef = useRef(false);
 
   // Thread-post drafts share the mail drafts store (additive `kind: "thread"`),
   // keyed by group and thread, so the Drafts mailbox lists them too.
@@ -99,7 +106,7 @@ export const NewThread = ({
     const stored = readComposeDrafts(user.address)[draftKey];
     if (!stored) return;
     isHydratingDraftRef.current = true;
-    setValue(stored.value || "");
+    setValue(threadDraftWithQuote(stored, replyQuoteRef.current));
     if (!isMessage) setThreadTitle(stored.threadTitle || stored.subject || "");
     setDraftSavedAt(stored.updatedAt || null);
     window.setTimeout(() => {
@@ -110,9 +117,11 @@ export const NewThread = ({
   useEffect(() => {
     if (!isOpen || !draftKey || !user?.address || isHydratingDraftRef.current) return;
     const address = user.address;
+    if (attachments.length) answerStartedRef.current = true;
+    if (replyQuoteRef.current && !answerStartedRef.current) return;
     const timeout = window.setTimeout(() => {
       const hasText = Boolean(value.replace(/<[^>]*>/g, "").trim() || threadTitle.trim());
-      if (!hasText) {
+      if (!hasText || (!attachments.length && isOnlyQuote(value, replyQuoteRef.current))) {
         deleteComposeDraft(address, draftKey);
         setDraftSavedAt(null);
         return;
@@ -136,6 +145,7 @@ export const NewThread = ({
         groupName,
         threadId: isMessage ? currentThread?.threadId || null : null,
         threadTitle: isMessage ? currentThread?.threadData?.title || "" : threadTitle,
+        written: true,
       };
       if (attachments.length) {
         draft.attachments = attachments.map(item => ({
@@ -197,6 +207,7 @@ export const NewThread = ({
     setAttachments([]);
     setSubject("");
     setValue("");
+    replyQuoteRef.current = "";
     setIsOpen(false);
   };
 
@@ -214,6 +225,8 @@ export const NewThread = ({
       // Reply to a post: the thread screen passes a quote block to prefill.
       const quoteHtml = event?.detail?.quoteHtml;
       if (typeof quoteHtml === "string" && quoteHtml) {
+        replyQuoteRef.current = quoteHtml;
+        answerStartedRef.current = false;
         setValue(prev => (prev ? `${prev}${quoteHtml}` : quoteHtml));
       }
       setIsOpen(true);
@@ -637,7 +650,8 @@ export const NewThread = ({
                 }
               }}
               inlineContent={value}
-              setInlineContent={(val: any) => {
+              setInlineContent={(val: any, source?: string) => {
+                if (source === "user") answerStartedRef.current = true;
                 setValue(val);
               }}
               placeholder={isMessage ? "Write your post here" : "Write the first post here"}
