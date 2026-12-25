@@ -1143,7 +1143,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       const [primaryNewCount, ...secondaryResults] = await Promise.all([
         checkNewMessages(user.name, address),
         ...namesToPoll.map(async name => {
-          const rows = await fetchRecentInboxMessagesForOwnedName(name, address);
+          const rows = await fetchRecentInboxMessagesForOwnedName(
+            name,
+            address,
+            combinedAliasInboxMessagesRef.current[name]
+          );
           return { name, rows };
         }),
       ]);

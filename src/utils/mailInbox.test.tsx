@@ -186,6 +186,58 @@ describe('new-mail poll', () => {
     expect(fetchedUrls(SEARCH)).toHaveLength(2)
   })
 
+  describe('when more than one page of new mail arrived', () => {
+    const all = Array.from({ length: 300 }, (_, i) => inboxRow(`n${i}`, 'bob', 9000 - i))
+    const primary = `query=qortal_qmail_alice_${SUFFIX}_mail_`
+    const serve = (rows = all) => {
+      mockFetchRoute(new RegExp(`offset=20&.*${primary}|${primary}.*offset=20(&|$)`), rows.slice(20, 220))
+      mockFetchRoute(new RegExp(`offset=220&.*${primary}|${primary}.*offset=220(&|$)`), rows.slice(220))
+      mockFetchRoute(new RegExp(primary), rows.slice(0, 20))
+      mockFetchRoute(SEARCH, [])
+    }
+
+    it('the poll for an owned name reads on to the first known mail', async () => {
+      serve()
+      const rows = await fetchRecentInboxMessagesForOwnedName('alice', ADDRESS, [{ id: all[250].identifier }])
+      expect(rows).toHaveLength(300)
+      expect(fetchedUrls(SEARCH)).toHaveLength(4)
+    })
+
+    it('and stops at one search when the first page has a known mail, or nothing is known', async () => {
+      serve()
+      expect(await fetchRecentInboxMessagesForOwnedName('alice', ADDRESS, [{ id: all[19].identifier }])).toHaveLength(20)
+      resetSearchCache()
+      expect(await fetchRecentInboxMessagesForOwnedName('alice', ADDRESS)).toHaveLength(20)
+      expect(fetchedUrls(SEARCH)).toHaveLength(4)
+    })
+
+    it('the primary poll adds them all, newest first', async () => {
+      serve()
+      const store = makeStore()
+      store.dispatch(upsertMessages([{ id: all[60].identifier, user: 'bob', createdAt: 1 }]))
+      render(<Provider store={store}><Harness /></Provider>)
+      let added = 0
+      await act(async () => {
+        added = await api!.checkNewMessages('alice', ADDRESS)
+      })
+      expect(added).toBe(60)
+      const ids = store.getState().mail.mailMessages.map((row: any) => row.id)
+      expect(ids).toEqual(all.slice(0, 61).map(row => row.identifier))
+    })
+
+    it('adds nothing when an older page fails, so the next poll tries again', async () => {
+      mockFetchRoute(/offset=20/, 'broken', { status: 500 })
+      mockFetchRoute(SEARCH, all.slice(0, 20))
+      const store = makeStore()
+      store.dispatch(upsertMessages([{ id: 'older', user: 'bob', createdAt: 1 }]))
+      render(<Provider store={store}><Harness /></Provider>)
+      await act(async () => {
+        expect(await api!.checkNewMessages('alice', ADDRESS)).toBe(0)
+      })
+      expect(store.getState().mail.mailMessages).toHaveLength(1)
+    })
+  })
+
   it('mergeNewRows prepends unknown rows and returns the same array when nothing is new', () => {
     const known = [{ id: 'b' }, { id: 'a' }]
     expect(mergeNewRows(known, [{ id: 'b' }])).toBe(known)

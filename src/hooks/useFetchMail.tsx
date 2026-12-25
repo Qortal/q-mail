@@ -10,6 +10,7 @@ import { BlogPost } from '../state/features/blogSlice'
 import { RootState } from '../state/store'
 import { upsertMessages, upsertMessagesBeginning } from '../state/features/mailSlice'
 import { MAIL_SERVICE_TYPE } from '../constants/mail'
+import { searchNewMail } from '../utils/mailInbox'
 import { searchResources } from '../utils/qdnSearch'
 
 export const useFetchMail = () => {
@@ -20,7 +21,7 @@ export const useFetchMail = () => {
 
   /**
    * The new-mail poll for the primary name: one limit-20 search (always to the
-   * node, TTL 0). Resolves to the number of messages added. Unlike the original,
+   * node, TTL 0), and older pages when all 20 are new. Resolves to the number of messages added. Unlike the original,
    * it does not give up when the newest known message is not among the 20 (or
    * the inbox is empty): every unknown row is added instead (Bugs #20).
    */
@@ -31,16 +32,18 @@ export const useFetchMail = () => {
           0,
           20
         )}_${recipientAddress.slice(-6)}_mail_`
-        const responseData = await searchResources(
+        const knownIds = new Set(mailMessages.map((item: any) => item?.id))
+        const responseData = await searchNewMail(
           {
             mode: 'ALL',
             service: MAIL_SERVICE_TYPE,
             query,
-            limit: 20,
             includemetadata: true,
             reverse: true,
             excludeblocked: true
           },
+          (item: any) => Boolean(item?.identifier),
+          knownIds,
           { ttlMs: 0 }
         )
         const latestPost = mailMessages[0]
@@ -49,7 +52,6 @@ export const useFetchMail = () => {
               (item: any) => item?.identifier === latestPost?.id
             )
           : -1
-        const knownIds = new Set(mailMessages.map((item: any) => item?.id))
         const newArray = (findPost === -1
           ? responseData
           : responseData.slice(0, findPost)
