@@ -76,6 +76,8 @@ import {
   mergePublishedStateEntries,
   mergeRemoteStateIntoPublishBase,
   type ParsedPublishedState,
+  type PublishBaseInput,
+  type QMailPublishedSettings,
   type QMailPublishedStateEntry,
 } from "../../utils/mailStateDocument";
 import {
@@ -83,6 +85,7 @@ import {
   decodePublishedStateDocument,
   fetchPublishedStateDocument,
   publishedStateLoadFailureMessage,
+  publishedStateVersion,
   readPublishedMailStateFromQdn,
   replacePublishedStateMessage,
 } from "../../utils/publishedMailStateRemote";
@@ -108,7 +111,7 @@ import {
   type PublishedAppearance,
 } from "../../app-shell/AppShellContext";
 import { useHubTheme } from "../../hub-theme";
-import { countUnreadMessages, getMailMessageId, hasThreadHistory } from "../../utils/readState";
+import { countUnreadMessages, getMailMessageId, hasThreadHistory, readIdsFromState } from "../../utils/readState";
 import { draftScopeOf, type StoredComposeDraft } from "./composeDrafts";
 import { invalidateThreadSearches } from "./threadData";
 import { useThreadUnreadCounts } from "./threadUnread";
@@ -656,9 +659,14 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const hasPromptedForPublishedMailStateRef = useRef<string | null>(null);
   // Per name, this session: what the user decided about its published state.
   const publishedStateDecisionsRef = useRef(new Map<string, PublishedStateDecision>());
-  // True once this session has read the published state document (or
-  // published one): a publish before that must fetch and merge it first.
-  const hasReadPublishedStateRef = useRef(false);
+  // When the state document this session last read or published was published
+  // (0: there was none; null: not read yet, or not known). A publish fetches
+  // and merges any newer document first.
+  const publishedStateVersionRef = useRef<number | null>(null);
+  // The settings in that document, to tell what was changed on this device.
+  const publishedSettingsRef = useRef<QMailPublishedSettings | null>(null);
+  // The name and address those belong to: a publish or load can outlast them.
+  const mailStateOwnerRef = useRef("");
   // Why the published state did not load on sign-in (null: it loaded, the
   // user said "Not now", or there was none). Shown in a banner, not hidden.
   const [stateLoadFailure, setStateLoadFailure] = useState<
@@ -715,6 +723,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   );
   const readState = useSelector((state: RootState) => state.mail.readState);
   const archived = useSelector((state: RootState) => state.mail.archived);
+  const unarchived = useSelector((state: RootState) => state.mail.unarchived);
   // Appearance from the last loaded or published document (never auto-applied).
   const [publishedAppearance, setPublishedAppearance] =
     useState<PublishedAppearance | null>(null);
@@ -2175,6 +2184,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       messages.forEach(collectFromMessage);
     });
     Object.values(hashMapMailMessages).forEach(collectFromMessage);
+    // Read marks of mail in none of those lists, such as a watched alias's.
+    readIdsFromState(readState).forEach(identifier => {
+      collectedState[identifier] = mergePublishedStateEntries(
+        collectedState[identifier],
+        { read: true }
+      );
+    });
 
     return collectedState;
   }, [combinedAliasInboxMessages, hashMapMailMessages, mailMessages, readState]);
@@ -2256,47 +2272,58 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
 
   const publishMailStateToQdn = useCallback(async () => {
     if (!user?.name || !user?.address) return;
+    const ownerKey = `${user.name}:${user.address}`;
+    const isCurrentOwner = () => mailStateOwnerRef.current === ownerKey;
+    const knownSettings = publishedSettingsRef.current;
     try {
       setIsPublishingMailState(true);
-      let base = {
+      let base: PublishBaseInput = {
         publishedEntries: publishedMailStateById,
         archived,
+        unarchived,
         watchedAliases,
         aliasReplyLinks,
+        knownSettings,
       };
-      if (!hasReadPublishedStateRef.current) {
-        // Never loaded this session (declined, or still waiting on peers):
-        // merge what other devices published instead of replacing it.
-        let remote: ParsedPublishedState | null = null;
-        try {
-          remote = await readPublishedMailStateFromQdn(user.name);
-        } catch (error) {
-          // Publishing now would replace the published state, losing what
-          // only other devices saved in it: say why, and let the user decide.
-          setStateReadFailure(
-            error instanceof PublishedStateReadError ? error.stage : "fetch"
+      // Not loaded this session (declined, or still waiting on peers), or
+      // another device published since: merge that instead of replacing it.
+      let remote: ParsedPublishedState | null = null;
+      try {
+        remote = await readPublishedMailStateFromQdn(user.name, {
+          knownVersion: publishedStateVersionRef.current,
+        });
+      } catch (error) {
+        // Publishing now would replace the published state, losing what
+        // only other devices saved in it: say why, and let the user decide.
+        setStateReadFailure(
+          error instanceof PublishedStateReadError ? error.stage : "fetch"
+        );
+        const replace = await confirmReplacePublishedState();
+        if (!replace) return;
+      }
+      base = mergeRemoteStateIntoPublishBase(base, remote);
+      // A footer changed here stays; the result is published below.
+      applyPublishedFooter(
+        user.address,
+        remote?.settings?.footer,
+        knownSettings?.footer
+      );
+      if (remote && isCurrentOwner()) {
+        if (Object.keys(remote.archived).length) {
+          dispatch(applyPublishedArchived(remote.archived));
+        }
+        // Changes made while the document was being read win too.
+        if (base.watchedAliases !== watchedAliases) {
+          setWatchedAliases(current =>
+            mergeWatchedAliases(current, base.watchedAliases, watchedAliases)
           );
-          const replace = await confirmReplacePublishedState();
-          if (!replace) return;
         }
-        base = mergeRemoteStateIntoPublishBase(base, remote);
-        if (remote) {
-          // A footer only fills an empty one here, then is published below.
-          applyPublishedFooter(user.address, remote.settings?.footer);
-          if (Object.keys(remote.archived).length) {
-            dispatch(applyPublishedArchived(remote.archived));
-          }
-          if (base.watchedAliases !== watchedAliases) {
-            setWatchedAliases(current =>
-              mergeWatchedAliases(current, base.watchedAliases)
-            );
-          }
-          if (base.aliasReplyLinks !== aliasReplyLinks) {
-            setAliasReplyLinks(current =>
-              mergeAliasReplyLinks(current, base.aliasReplyLinks)
-            );
-          }
+        if (base.aliasReplyLinks !== aliasReplyLinks) {
+          setAliasReplyLinks(current =>
+            mergeAliasReplyLinks(current, base.aliasReplyLinks, aliasReplyLinks)
+          );
         }
+        if (remote.settings) publishedSettingsRef.current = remote.settings;
       }
       const { document: payload, mergedEntries: mergedStateEntries } =
         buildPublishedMailStateDocument({
@@ -2332,7 +2359,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       //   publicKeys: userPublicKey ? [userPublicKey] : [],
       // });
 
-      await qortalRequest({
+      const published = await qortalRequest({
         action: "PUBLISH_QDN_RESOURCE",
         name: user.name,
         service: MAIL_STATE_DOCUMENT_SERVICE,
@@ -2350,7 +2377,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           alertType: "success",
         })
       );
-      hasReadPublishedStateRef.current = true;
+      // The name changed meanwhile: what follows belongs to the new one.
+      if (!isCurrentOwner()) return;
+      // The transaction's time is the document's `updated` in a search.
+      publishedStateVersionRef.current = publishedStateVersion({
+        created: published?.timestamp,
+      });
+      publishedSettingsRef.current = payload.settings ?? null;
       // The published state now includes this device's: nothing left to load.
       setStateLoadFailure(null);
       setPublishedMailStateById(mergedStateEntries);
@@ -2379,6 +2412,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     publishedMailStateById,
     textSize,
     uiTheme,
+    unarchived,
     user?.address,
     user?.name,
     watchedAliases,
@@ -2436,10 +2470,15 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       // Search first (limit 1), fetch only when found: an account with no
       // state document no longer gets a 404 on every load.
       const ownerName = user.name;
+      let loadedVersion: number | null = null;
       const loaded = await loadPublishedStateDocument(
         {
           autoApply: shouldAutoApplyQdnState,
-          search: params => searchResources(params),
+          search: async params => {
+            const rows = await searchResources(params);
+            loadedVersion = publishedStateVersion(rows[0]);
+            return rows;
+          },
           // Starts the download and waits for peers, as a publish does: a
           // copy only a few peers hold can take longer than one fetch.
           fetchDocument: () => fetchPublishedStateDocument(ownerName),
@@ -2455,7 +2494,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       publishedStateDecisionsRef.current.set(decisionKey, decisionOf(loaded));
       if (loaded.status === "none") {
         // Nothing published yet: a publish has nothing to merge.
-        hasReadPublishedStateRef.current = true;
+        publishedStateVersionRef.current = 0;
         return;
       }
       if (loaded.status !== "loaded") return;
@@ -2465,8 +2504,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
 
       const parsed = await decodePublishedStateDocument(encodedResource);
       if (!isCurrentRun()) return;
-      hasReadPublishedStateRef.current = true;
+      publishedStateVersionRef.current = loadedVersion;
       if (!parsed) return;
+      publishedSettingsRef.current = parsed.settings;
       const loadedArchived = parsed.archived;
       if (Object.keys(loadedArchived).length) {
         setPublishedArchivedById(loadedArchived);
@@ -2842,7 +2882,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   );
 
   useEffect(() => {
-    hasReadPublishedStateRef.current = false;
+    mailStateOwnerRef.current = `${user?.name || ""}:${user?.address || ""}`;
+    publishedStateVersionRef.current = null;
+    publishedSettingsRef.current = null;
     // A load still running for the previous name applies nothing.
     stateLoadRunRef.current += 1;
     setIsLoadingQdnState(false);

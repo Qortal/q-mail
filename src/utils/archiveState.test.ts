@@ -14,10 +14,13 @@ import {
   normalizeArchivedMap,
   pruneArchived,
   readArchivedFromStorage,
+  readUnarchivedFromStorage,
   withArchived,
   withPublishedArchived,
+  withUnarchiveRecorded,
   withUnarchived,
   writeArchivedToStorage,
+  writeUnarchivedToStorage,
 } from './archiveState'
 
 describe('archiveState helpers', () => {
@@ -42,6 +45,22 @@ describe('archiveState helpers', () => {
     expect(haveSameArchivedIds({}, {})).toBe(true)
   })
 
+  it('does not archive again what this device moved back later, or at the same time', () => {
+    const unarchived = { a: { at: 10 } }
+    expect(withPublishedArchived({}, { a: { at: 5 } }, unarchived)).toEqual({})
+    expect(withPublishedArchived({}, { a: { at: 10 } }, unarchived)).toEqual({})
+    // Archived on another device after the move back: that one counts.
+    expect(withPublishedArchived({}, { a: { at: 11 } }, unarchived)).toEqual({ a: { at: 11 } })
+  })
+
+  it('records a move back no earlier than the archive entry it undoes', () => {
+    const none = {}
+    expect(withUnarchiveRecorded(none, {}, ['a'], 5)).toBe(none)
+    expect(withUnarchiveRecorded(none, { a: { at: 3 } }, ['a'], 5)).toEqual({ a: { at: 5 } })
+    // Archived on a device whose clock runs ahead.
+    expect(withUnarchiveRecorded(none, { a: { at: 90 } }, ['a'], 5)).toEqual({ a: { at: 90 } })
+  })
+
   it('normalizes arbitrary input to { id: { at } } entries', () => {
     expect(normalizeArchivedMap(null)).toEqual({})
     expect(normalizeArchivedMap([1])).toEqual({})
@@ -60,6 +79,10 @@ describe('archiveState helpers', () => {
     writeArchivedToStorage('QA', { a: { at: 1 } })
     expect(readArchivedFromStorage('QA')).toEqual({ a: { at: 1 } })
     expect(readArchivedFromStorage('QB')).toEqual({})
+    writeUnarchivedToStorage('QA', { b: { at: 2 } })
+    expect(window.localStorage.getItem('qmail_unarchived_QA')).toBe('{"b":{"at":2}}')
+    expect(readUnarchivedFromStorage('QA')).toEqual({ b: { at: 2 } })
+    expect(readArchivedFromStorage('QA')).toEqual({ a: { at: 1 } })
     window.localStorage.setItem('qmail_archived_QC', 'not json')
     expect(readArchivedFromStorage('QC')).toEqual({})
   })
@@ -76,5 +99,18 @@ describe('mailSlice archive reducers', () => {
     expect(store.getState().mail.archived).toEqual({ a: { at: 2 } })
     store.dispatch(applyPublishedArchived({ a: { at: 99 }, fromDoc: { at: 3 } }))
     expect(store.getState().mail.archived).toEqual({ a: { at: 2 }, fromDoc: { at: 3 } })
+  })
+
+  it('keeps mail in the inbox after "Move to inbox" when an older document is loaded', () => {
+    const store = configureStore({ reducer: { mail: mailReducer } })
+    store.dispatch(archiveIds({ ids: ['x'], at: 2 }))
+    const published = store.getState().mail.archived
+    store.dispatch(unarchiveIds({ ids: ['x'], at: 4 }))
+    store.dispatch(applyPublishedArchived(published))
+    expect(store.getState().mail.archived).toEqual({})
+    // Archiving it again here forgets the earlier move.
+    store.dispatch(archiveIds({ ids: ['x'], at: 6 }))
+    expect(store.getState().mail.archived).toEqual({ x: { at: 6 } })
+    expect(store.getState().mail.unarchived).toEqual({})
   })
 })

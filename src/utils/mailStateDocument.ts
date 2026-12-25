@@ -121,28 +121,48 @@ export const normalizePublishedSettings = (
   return settings;
 };
 
-/** Union of watched aliases: the local list first and its spellings kept. */
+/**
+ * Union of watched aliases: the local list first and its spellings kept. An
+ * alias in `known` (the list last in sync) that the device no longer has was
+ * removed here, so it is not added back.
+ */
 export const mergeWatchedAliases = (
   local: string[],
-  published: string[]
+  published: string[],
+  known: string[] = []
 ): string[] => {
-  const merged = normalizeWatchedAliases([...local, ...published]);
+  const knownKeys = new Set(normalizeWatchedAliases(known).map(alias => alias.toLowerCase()));
+  const added = normalizeWatchedAliases(published).filter(
+    alias => !knownKeys.has(alias.toLowerCase())
+  );
+  const merged = normalizeWatchedAliases([...local, ...added]);
   const localNormalized = normalizeWatchedAliases(local);
   if (merged.length === localNormalized.length) return local;
   return merged;
 };
 
-/** Union of reply links: a link the device already has wins over the document's. */
+/**
+ * Union of reply links: a link the device already has wins over the document's,
+ * unless it is still the one in `known` (the links last in sync). A link in
+ * `known` that the device no longer has was removed here and stays removed.
+ */
 export const mergeAliasReplyLinks = (
   local: Record<string, string>,
-  published: Record<string, string>
+  published: Record<string, string>,
+  known: Record<string, string> = {}
 ): Record<string, string> => {
-  const localNormalized = normalizeAliasReplyLinks(local);
-  const merged = { ...normalizeAliasReplyLinks(published), ...localNormalized };
-  if (Object.keys(merged).length === Object.keys(localNormalized).length) {
-    return local;
-  }
-  return merged;
+  const merged = normalizeAliasReplyLinks(local);
+  const knownNormalized = normalizeAliasReplyLinks(known);
+  let changed = false;
+  Object.entries(normalizeAliasReplyLinks(published)).forEach(
+    ([alias, replyAlias]) => {
+      if (merged[alias] === replyAlias) return;
+      if (merged[alias] !== knownNormalized[alias]) return;
+      merged[alias] = replyAlias;
+      changed = true;
+    }
+  );
+  return changed ? merged : local;
 };
 
 export const normalizePublishedStateEntry = (
@@ -299,15 +319,20 @@ export interface PublishBaseInput {
   /** What was loaded or published this session (empty when nothing was). */
   publishedEntries: Record<string, QMailPublishedStateEntry>;
   archived: ArchivedMap;
+  /** Mail moved back to the inbox on this device (archiveState.ts). */
+  unarchived?: ArchivedMap;
   watchedAliases: string[];
   aliasReplyLinks: Record<string, string>;
+  /** The settings last loaded or published this session: what differs from them was changed here. */
+  knownSettings?: QMailPublishedSettings | null;
 }
 
 /**
  * Fold the document already on QDN into the base of a publish, so a device
- * that never loaded it cannot wipe what other devices published. Messages are
- * merged per id, archived ids and alias lists are unioned, and local values
- * win. `remote` null means there is no document yet.
+ * that never loaded it, or loaded an older one, cannot wipe what other devices
+ * published. Messages are merged per id, archived ids and alias lists are
+ * unioned, and what was changed on this device wins. `remote` null means there
+ * is nothing to merge.
  */
 export const mergeRemoteStateIntoPublishBase = (
   base: PublishBaseInput,
@@ -324,15 +349,22 @@ export const mergeRemoteStateIntoPublishBase = (
     );
   });
   return {
+    ...base,
     publishedEntries,
-    archived: withPublishedArchived(base.archived, remote.archived),
+    archived: withPublishedArchived(
+      base.archived,
+      remote.archived,
+      base.unarchived
+    ),
     watchedAliases: mergeWatchedAliases(
       base.watchedAliases,
-      remote.settings?.watchedAliases || []
+      remote.settings?.watchedAliases || [],
+      base.knownSettings?.watchedAliases
     ),
     aliasReplyLinks: mergeAliasReplyLinks(
       base.aliasReplyLinks,
-      remote.settings?.aliasReplyLinks || {}
+      remote.settings?.aliasReplyLinks || {},
+      base.knownSettings?.aliasReplyLinks
     ),
   };
 };

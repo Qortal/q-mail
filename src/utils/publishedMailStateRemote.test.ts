@@ -5,6 +5,7 @@ import {
   decodePublishedStateDocument,
   fetchPublishedStateDocument,
   publishedStateLoadFailureMessage,
+  publishedStateVersion,
   readPublishedMailStateFromQdn,
   replacePublishedStateMessage,
 } from './publishedMailStateRemote'
@@ -30,6 +31,23 @@ describe('readPublishedMailStateFromQdn', () => {
       service: 'DOCUMENT_PRIVATE',
       identifier: 'qmail_state_v1',
     })
+  })
+
+  it('reads it again only when it is newer than the known one, or its time is unknown', async () => {
+    const row: Record<string, unknown> = { name: 'bob', identifier: 'qmail_state_v1', created: 100, updated: 500 }
+    mockFetchRoute('/arbitrary/resources/search', [row])
+    const encoded = await objectToBase64({ version: 1, messages: { m1: { read: true } } })
+    mockQortalAction('GET_QDN_RESOURCE_STATUS', { status: 'READY' })
+    mockQortalAction('FETCH_QDN_RESOURCE', 'ciphertext')
+    mockQortalAction('DECRYPT_DATA', encoded)
+    await expect(readPublishedMailStateFromQdn('bob', { knownVersion: 500 })).resolves.toBeNull()
+    expect(qortalCalls()).toHaveLength(0)
+    expect((await readPublishedMailStateFromQdn('bob', { knownVersion: 400 }))?.messages).toEqual({ m1: { read: true } })
+    expect((await readPublishedMailStateFromQdn('bob', { knownVersion: null }))?.messages).toEqual({ m1: { read: true } })
+    expect(publishedStateVersion(row)).toBe(500)
+    expect(publishedStateVersion({ created: 100 })).toBe(100)
+    expect(publishedStateVersion({})).toBeNull()
+    expect(publishedStateVersion(undefined)).toBeNull()
   })
 
   it('throws when the document exists but cannot be fetched, so the publish is refused', async () => {

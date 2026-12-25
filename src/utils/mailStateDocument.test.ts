@@ -228,6 +228,17 @@ describe('qmail_state_v1 document', () => {
     })
     expect(mergeAliasReplyLinks({}, { x: '' })).toEqual({})
   })
+
+  it('leaves out what was removed here, and takes a newer link over one unchanged here', () => {
+    expect(mergeWatchedAliases(['a'], ['a', 'gone', 'new'], ['a', 'Gone'])).toEqual(['a', 'new'])
+    const local = { same: 'one', mine: 'here' }
+    const known = { same: 'one', mine: 'old', gone: 'x' }
+    expect(mergeAliasReplyLinks(local, { same: 'two', mine: 'there', gone: 'x', new: 'n' }, known)).toEqual({
+      same: 'two',
+      mine: 'here',
+      new: 'n',
+    })
+  })
 })
 
 describe('mergeRemoteStateIntoPublishBase', () => {
@@ -260,6 +271,31 @@ describe('mergeRemoteStateIntoPublishBase', () => {
     })
     expect(document.messages.m1).toEqual({ read: true, subject: 'Hi' })
     expect(Object.keys(document.archived!)).toEqual(['b1', 'a1'])
+  })
+
+  it('keeps mail this device moved back to the inbox out of the merged archive', () => {
+    const remote = {
+      messages: {},
+      archived: { back: { at: 10 }, later: { at: 30 } },
+      settings: null,
+    }
+    const unarchived = { back: { at: 20 }, later: { at: 20 } }
+    expect(mergeRemoteStateIntoPublishBase({ ...base, unarchived }, remote).archived).toEqual({
+      b1: { at: 50 },
+      later: { at: 30 },
+    })
+  })
+
+  it('does not bring back aliases removed on this device since the last load', () => {
+    const settings = { watchedAliases: ['bob', 'gone'], aliasReplyLinks: { gone: 'x' } }
+    const remote = {
+      messages: {},
+      archived: {},
+      settings: { watchedAliases: ['bob', 'gone', 'new'], aliasReplyLinks: { gone: 'x' } },
+    }
+    const merged = mergeRemoteStateIntoPublishBase({ ...base, knownSettings: settings }, remote)
+    expect(merged.watchedAliases).toEqual(['bob', 'new'])
+    expect(merged.aliasReplyLinks).toEqual({})
   })
 
   it('changes nothing when there is no published document', () => {
