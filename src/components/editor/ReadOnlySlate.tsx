@@ -7,7 +7,7 @@
  * bold, italic, underline and link marks.
  */
 import React from 'react'
-import { linkPolicy, useMessageLinkClick } from '../common/TextEditor/DisplayHtml'
+import { linkPolicy, useMessageLinkClick, useMessageLinkLongPress } from '../common/TextEditor/DisplayHtml'
 import { describeQortalLink, parseQortalLink } from '../../utils/qortalLinks'
 
 type SlateText = {
@@ -44,7 +44,8 @@ const nodeText = (nodes: SlateNode[] | undefined): string =>
 /**
  * A sender-written link, through the same policy as HTML bodies
  * (DisplayHtml.linkPolicy): qortal:// links stay links, opened through Hub
- * on click (DisplayHtml.useMessageLinkClick); web, mail and phone
+ * on click and copied on long-press (DisplayHtml.useMessageLinkClick and
+ * useMessageLinkLongPress); web, mail and phone
  * links can't open in Hub, so they show as text with their target; anything
  * else (relative, same-origin, data:) is plain text, because it would load
  * another page, such as another Q-App, inside the Q-Mail frame.
@@ -124,9 +125,10 @@ const renderNodes = (nodes: SlateNode[] | undefined, mode?: string): React.React
 
 const ReadOnlySlate = ({ content, mode }: ReadOnlySlateProps) => {
   const onLinkClick = useMessageLinkClick()
+  const onLinkLongPress = useMessageLinkLongPress()
   if (!Array.isArray(content)) return null
   return (
-    <div className="slate-readonly" onClick={onLinkClick}>
+    <div className="slate-readonly" onClick={onLinkClick} onContextMenu={onLinkLongPress}>
       {renderNodes(content as SlateNode[], mode)}
     </div>
   )
