@@ -15,6 +15,7 @@ import {
   recipientActivityByName,
   replyAllRecipients,
   replyFromOwnName,
+  replyTarget,
   sortNamesByRecency,
   uniqueCopyRecipients,
   withSubjectPrefix,
@@ -333,7 +334,31 @@ describe('replyFromOwnName', () => {
   })
 })
 
+describe('replyTarget', () => {
+  const own = ['Me', 'POS+']
+  it('is the sender of mail we received', () => {
+    expect(replyTarget({ user: 'Ali', to: ['Me'], recipient: 'Me' }, own)).toEqual({ to: 'Ali', from: null })
+    expect(replyTarget({ user: 'Ali' }, own)).toEqual({ to: 'Ali', from: null })
+    expect(replyTarget(null, own)).toEqual({ to: '', from: null })
+  })
+  it('is the original To of mail we sent, from the name that sent it', () => {
+    // A Cc copy: `recipient` is the Cc name, `to` still says who it was written to.
+    expect(replyTarget({ user: 'pos+', to: ['Bob'], recipient: 'Carl' }, own)).toEqual({ to: 'Bob', from: 'POS+' })
+    expect(replyTarget({ user: 'Me', recipient: 'Bob' }, own)).toEqual({ to: 'Bob', from: 'Me' })
+  })
+  it('stays the sender between our own names, or when nothing says who it went to', () => {
+    expect(replyTarget({ user: 'Me', to: ['POS+'], recipient: 'POS+' }, own)).toEqual({ to: 'Me', from: null })
+    expect(replyTarget({ user: 'Me' }, own)).toEqual({ to: 'Me', from: null })
+  })
+})
+
 describe('replyAllRecipients', () => {
+  it('for mail we sent: the original To, and the Cc names without it', () => {
+    expect(replyAllRecipients({ user: 'Me', to: ['Bob'], cc: ['Carl', 'bob', 'Me'] }, ['Me'])).toEqual({
+      to: 'Bob',
+      others: ['Carl'],
+    })
+  })
   it('is the sender plus to/cc minus own names, deduped, sender first', () => {
     const result = replyAllRecipients(
       { user: 'Ali', to: ['Me', 'Carl', 'ali'], cc: ['dana', 'Carl', 'MyAlias'] },
