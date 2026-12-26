@@ -742,6 +742,17 @@ export default {
       },
     },
     {
+      // A pinned topic, open, in front of the others.
+      key: 'conversation-pinned',
+      path: '/',
+      after: async (page) => {
+        await openAlice(page);
+        await page.getByRole('group', { name: 'Topics' }).getByRole('button', { name: /^Thanks for the photos/ }).click({ timeout: 4000 });
+        await page.getByRole('button', { name: 'Pin topic' }).click({ timeout: 4000 });
+        await page.waitForTimeout(700);
+      },
+    },
+    {
       // The search finds people, then mail as usual.
       key: 'conversation-search',
       path: '/',
