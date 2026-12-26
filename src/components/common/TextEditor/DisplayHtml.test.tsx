@@ -31,6 +31,16 @@ const renderBody = (html: string) =>
     </Provider>
   );
 
+describe("a mail made of brackets", () => {
+  it("links its address without freezing", () => {
+    const started = performance.now();
+    const link = parse(`<p>https://example.com/a_(b)${")".repeat(60_000)}.</p>`).querySelector("a");
+    expect(link?.textContent).toBe("https://example.com/a_(b)");
+    // It took half a minute when every bracket was counted again.
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+});
+
 describe("sanitizeMessageHtml: stored XSS through qortal:// text", () => {
   // Mail text that tries to close the href and add attributes: the hole the
   // regex-built links used to open (pitfall 18).
