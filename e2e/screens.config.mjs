@@ -668,7 +668,7 @@ export default {
       path: '/',
       after: async (page) => {
         await openAlice(page);
-        await page.getByRole('button', { name: /^Reply in / }).click({ timeout: 4000 });
+        await page.getByRole('button', { name: /^Message in / }).click({ timeout: 4000 });
         await page.waitForSelector('.ql-editor', { timeout: 8000 });
         await page.waitForTimeout(500);
       },
@@ -681,6 +681,64 @@ export default {
         await page.getByRole('button', { name: 'New topic' }).click({ timeout: 4000 });
         await page.waitForSelector('.ql-editor', { timeout: 8000 });
         await page.waitForTimeout(500);
+      },
+    },
+    {
+      // Writing with the formatting bar out, and some text.
+      key: 'conversation-formatting',
+      path: '/',
+      after: async (page) => {
+        await openAlice(page);
+        await page.getByRole('button', { name: 'Formatting' }).click({ timeout: 4000 });
+        await page.waitForSelector('.ql-editor', { timeout: 8000 });
+        await page.waitForTimeout(300);
+        await page.locator('.ql-editor').click();
+        await page.keyboard.type('Saturday works for me. I can bring the big tent, the stove and enough food for all of us.');
+        await page.waitForTimeout(300);
+      },
+    },
+    {
+      // A longer message, on the whole screen.
+      key: 'conversation-fullscreen',
+      path: '/',
+      after: async (page) => {
+        await openAlice(page);
+        await page.getByRole('button', { name: /^Message in / }).click({ timeout: 4000 });
+        await page.waitForSelector('.ql-editor', { timeout: 8000 });
+        await page.waitForTimeout(300);
+        await page.locator('.ql-editor').click();
+        await page.keyboard.type('Saturday works for me. I can bring the big tent, the stove and enough food for all of us.');
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('Shall we meet at the station?');
+        // A phone on its side is full screen by itself.
+        const full = page.getByRole('button', { name: 'Write in full screen' });
+        if (await full.count()) await full.click({ timeout: 4000 });
+        await page.waitForTimeout(400);
+      },
+    },
+    {
+      // A topic just archived, with Undo and the way to the archive.
+      key: 'conversation-archive-topic',
+      path: '/',
+      after: async (page) => {
+        await openAlice(page);
+        await page.getByRole('group', { name: 'Topics' }).getByRole('button', { name: /^Thanks for the photos/ }).click({ timeout: 4000 });
+        await page.getByRole('button', { name: /^Archive topic: / }).click({ timeout: 4000 });
+        await page.getByRole('button', { name: 'Undo' }).waitFor({ timeout: 4000 });
+        await page.waitForTimeout(500);
+      },
+    },
+    {
+      // What is archived of a conversation.
+      key: 'conversation-archived',
+      path: '/',
+      after: async (page) => {
+        await openAlice(page);
+        await page.getByRole('group', { name: 'Topics' }).getByRole('button', { name: /^Thanks for the photos/ }).click({ timeout: 4000 });
+        await page.getByRole('button', { name: /^Archive topic: / }).click({ timeout: 4000 });
+        await page.getByRole('button', { name: /^Archived · / }).last().click({ timeout: 4000 });
+        await page.getByRole('group', { name: 'Archived topics' }).waitFor({ timeout: 4000 });
+        await page.waitForTimeout(1500);
       },
     },
     {
