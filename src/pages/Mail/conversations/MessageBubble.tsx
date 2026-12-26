@@ -116,6 +116,7 @@ export interface BubbleActions {
   forward: (message: ConversationMessage) => void;
   openFull: (message: ConversationMessage) => void;
   markUnread: (message: ConversationMessage) => void;
+  /** To the archive, or back when it is there. */
   archive: (message: ConversationMessage) => void;
   retry: (message: ConversationMessage) => void;
   pickTopic: (key: string) => void;
@@ -126,9 +127,10 @@ export interface BubbleActions {
 interface MessageBubbleProps {
   message: ConversationMessage;
   topicKey: string | undefined;
+  /** Only where it is worth naming: a run about one thing says it once. */
   topicLabel: string | undefined;
-  /** The topic is the one being shown alone, so its label is no button. */
-  topicActive: boolean;
+  /** Among archived mail: it can be moved back. */
+  isArchive: boolean;
   unread: boolean;
   /** First of a run by the same person: carries the picture and, in a group, the name. */
   startsRun: boolean;
@@ -140,20 +142,21 @@ interface MessageBubbleProps {
 }
 
 export const MessageBubble = memo(function MessageBubble(props: MessageBubbleProps) {
-  const { message, topicKey, topicLabel, topicActive, unread, startsRun, isGroup, deferred, actions } = props;
+  const { message, topicKey, topicLabel, isArchive, unread, startsRun, isGroup, deferred, actions } = props;
   const { mine, publisher, body, status, createdAt } = message;
   const menu = useRowMenu();
   const received = message.inboxIds.length > 0;
   const time = createdAt > 0 ? formatDatePattern(new Date(createdAt), "HH:mm") : "";
   const failed = status === "unavailable" || status === "failed";
-  const canReply = !mine && Boolean(body);
+  const canReply = !mine && !isArchive && Boolean(body);
 
   const menuActions: RowMenuAction[] = [];
   if (canReply) menuActions.push({ id: "reply", label: isGroup ? "Reply all" : "Reply", onSelect: () => actions.reply(message) });
   if (body) menuActions.push({ id: "forward", label: "Forward", onSelect: () => actions.forward(message) });
   if (body && received) menuActions.push({ id: "open", label: "Open full message", onSelect: () => actions.openFull(message) });
-  if (received && !unread) menuActions.push({ id: "markUnread", label: "Mark as unread", onSelect: () => actions.markUnread(message) });
-  if (received) menuActions.push({ id: "archive", label: "Archive", onSelect: () => actions.archive(message) });
+  if (received && !unread && !isArchive) menuActions.push({ id: "markUnread", label: "Mark as unread", onSelect: () => actions.markUnread(message) });
+  if (isArchive) menuActions.push({ id: "unarchive", label: "Move back", onSelect: () => actions.archive(message) });
+  else if (received) menuActions.push({ id: "archive", label: "Archive", onSelect: () => actions.archive(message) });
 
   const writer = mine ? "You" : spokenName(publisher);
   return (
@@ -166,7 +169,12 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
         flexDirection: mine ? "row-reverse" : "row",
         alignItems: "flex-start",
         gap: 1,
-        mt: startsRun ? 1.5 : 0.75,
+        mt: startsRun ? 1.5 : 0.5,
+        // With a mouse the buttons wait until the message is pointed at.
+        "@media (hover: hover) and (pointer: fine)": {
+          "& [data-bubble-actions]": { opacity: 0, transition: "opacity 120ms ease" },
+          "&:hover [data-bubble-actions], & [data-bubble-actions]:focus-within, & [data-bubble-actions]:has([aria-expanded=true])": { opacity: 1 },
+        },
         ...(deferred && { contentVisibility: "auto", containIntrinsicSize: "auto 140px" }),
       }}
     >
@@ -185,9 +193,10 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
           ...(body && usableAttachments(body.attachments).length > 0 && { width: "100%", maxWidth: 480 }),
           display: "flex",
           flexDirection: "column",
-          gap: 0.75,
+          gap: 0.5,
           px: 1.75,
-          py: 1.25,
+          pt: 1,
+          pb: 0.75,
           borderRadius: "18px",
           [mine ? "borderBottomRightRadius" : "borderBottomLeftRadius"]: "6px",
           border: `1px solid ${mine ? "transparent" : theme.palette.divider}`,
@@ -204,13 +213,12 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
         {topicLabel !== undefined && topicKey !== undefined && (
           <ButtonBase
             onClick={() => actions.pickTopic(topicKey)}
-            disabled={topicActive}
             aria-label={`Topic ${topicLabel}. Show only this topic`}
             sx={theme => ({
               alignSelf: "flex-start",
               maxWidth: "100%",
               minHeight: 40,
-              my: "-4px",
+              my: "-9px",
               borderRadius: 1,
               color: "primary.main",
               "&:hover": { textDecoration: "underline" },
@@ -254,40 +262,42 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
           </Box>
         )}
 
-        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 0.5, mb: "-6px", mr: "-8px" }}>
+        <Box sx={{ display: "flex", alignItems: "center", minHeight: 20, mr: "-8px" }}>
           <Typography
             component="time"
             variant="body2"
             dateTime={mailDateTime(createdAt)}
             title={mailDateDetail(createdAt)}
-            sx={{ color: "text.secondary", mr: "auto", pr: 1 }}
+            sx={{ color: "text.secondary", fontSize: "0.875rem", lineHeight: 1.4, mr: "auto", pr: 1 }}
           >
             {time}
           </Typography>
-          {canReply && (
-            <IconButton
-              onClick={() => actions.reply(message)}
-              aria-label={`${isGroup ? "Reply all" : "Reply"} to this message`}
-              title={isGroup ? "Reply all" : "Reply"}
-              sx={{ minWidth: 44, minHeight: 44 }}
-            >
-              <ReplyOutlinedIcon fontSize="small" />
-            </IconButton>
-          )}
-          {menuActions.length > 0 && (
-            <IconButton
-              onClick={event => {
-                event.stopPropagation();
-                menu.openAt(event.currentTarget);
-              }}
-              aria-label="More actions for this message"
-              aria-haspopup="menu"
-              title="More"
-              sx={{ minWidth: 44, minHeight: 44 }}
-            >
-              <MoreHorizIcon fontSize="small" />
-            </IconButton>
-          )}
+          {/* 44 px to press in a line of 20. */}
+          <Box data-bubble-actions="" sx={{ display: "flex", my: "-12px", color: "text.secondary", "& button": { color: "inherit", minWidth: 44, minHeight: 44 } }}>
+            {canReply && (
+              <IconButton
+                onClick={() => actions.reply(message)}
+                aria-label={`${isGroup ? "Reply all" : "Reply"} to this message`}
+                title={isGroup ? "Reply all" : "Reply"}
+              >
+                <ReplyOutlinedIcon fontSize="small" />
+              </IconButton>
+            )}
+            {menuActions.length > 0 && (
+              <IconButton
+                onClick={event => {
+                  event.stopPropagation();
+                  menu.openAt(event.currentTarget);
+                }}
+                aria-label="More actions for this message"
+                aria-haspopup="menu"
+                title="More"
+                aria-expanded={menu.isOpen}
+              >
+                <MoreHorizIcon fontSize="small" />
+              </IconButton>
+            )}
+          </Box>
         </Box>
         {menuActions.length > 0 && menu.renderMenu(() => ({ actions: menuActions, ariaLabel: "Message actions" }))}
       </Box>

@@ -17,6 +17,8 @@ import { subPaneOf } from "../../layout/usePhoneBackClose";
 export interface ComposerCloseGuard {
   /** Saves the draft if the text can have one; true when closing would still lose text. */
   wouldLoseText: () => boolean;
+  /** Nothing was written, attached or changed: it can be started over. */
+  isUntouched: () => boolean;
   /** Asks "Discard this message?"; true once the user agreed. */
   confirmDiscard: () => Promise<boolean>;
 }

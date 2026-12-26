@@ -1,5 +1,5 @@
 /**
- * Keeps the conversations up to date while the view is on. Renders nothing.
+ * Keeps the conversations up to date while the view is on. Draws only the Undo toast.
  *
  * Received mail comes from the mailbox, which already loads and polls it.
  * Sent mail comes from the index the Sent view and the search share, plus the
@@ -13,6 +13,7 @@ import { CUT_NAME_LENGTH, type BodyEntry, type MailRow } from "../../../conversa
 import { normalizeName } from "../../../conversations/participants";
 import { usePolling } from "../../../hooks/usePolling";
 import { markRead } from "../../../state/features/mailSlice";
+import { isArchivedId, type ArchivedMap } from "../../../utils/archiveState";
 import { fetchSentDelta, readDeletedSentIdsForNames } from "../../../utils/sentIndex";
 import { peekSentRecipientName, resolveSentRecipientName } from "../../../utils/sentRecipientCache";
 import { cachedEarlierMessage } from "../earlierMessages";
@@ -21,14 +22,19 @@ import { getMailIndex, publishMailIndex, sentIndexKey, useMailIndex } from "../m
 import { ensureSentIndex } from "../mailIndexes";
 import { bodyOfRow, stopBodies, useBodyVersion } from "./bodyStore";
 import { setConversationState, switchAccount, useConversationState } from "./conversationStore";
+import { applyMoves, MoveToast, type Mover } from "./moves";
 import { MAIL_SERVICE_TYPE } from "../../../constants/mail";
 
 const NO_ROWS: MailRow[] = [];
 
 export interface ConversationSyncProps {
   address: string;
-  /** Received mail without the archived, as the inbox shows it. */
+  /** All received mail, the archived too. */
   inboxRows: MailRow[];
+  /** The archive, by identifier (utils/archiveState.ts). A topic's sent mail is in it as well. */
+  archived: ArchivedMap;
+  onArchive: Mover["archive"];
+  onUnarchive: Mover["unarchive"];
   ownNames: string[];
   /** The names whose sent mail belongs in the conversations. */
   sentNames: string[];
@@ -36,7 +42,7 @@ export interface ConversationSyncProps {
   openedMessages: Record<string, any>;
 }
 
-export function ConversationSync({ address, inboxRows, ownNames, sentNames, openedMessages }: ConversationSyncProps) {
+export function ConversationSync({ address, inboxRows, archived, onArchive, onUnarchive, ownNames, sentNames, openedMessages }: ConversationSyncProps) {
   const dispatch = useDispatch();
   const { sentNow, sentAttempt, index } = useConversationState();
   const bodyVersion = useBodyVersion();
@@ -47,7 +53,13 @@ export function ConversationSync({ address, inboxRows, ownNames, sentNames, open
   const ownNameSet = useMemo(() => new Set(ownNames.map(normalizeName)), [ownNames]);
 
   useEffect(() => switchAccount(address), [address]);
-  useEffect(() => stopBodies, []);
+  useEffect(
+    () => () => {
+      stopBodies();
+      setConversationState({ moves: new Map(), toast: null });
+    },
+    []
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -116,9 +128,11 @@ export function ConversationSync({ address, inboxRows, ownNames, sentNames, open
       ownNames: ownNameSet,
       bodyOf,
       nameOf: peekSentRecipientName,
+      isArchived: id => isArchivedId(archived, id),
     });
     setConversationState({ index: next, ready: true });
-  }, [bodyVersion, inboxRows, namesVersion, openedMessages, ownNameSet, sentNames, sentNow, sentRows]);
+    applyMoves(ownNames, { archive: onArchive, unarchive: onUnarchive });
+  }, [archived, bodyVersion, inboxRows, namesVersion, onArchive, onUnarchive, openedMessages, ownNameSet, ownNames, sentNames, sentNow, sentRows]);
 
   // Mail its sender deleted has nothing left to read. The inbox drops it when
   // it is opened; here it only stops counting as unread.
@@ -127,5 +141,5 @@ export function ConversationSync({ address, inboxRows, ownNames, sentNames, open
     if (ids.length) dispatch(markRead({ ids }));
   }, [dispatch, inboxRows, index]);
 
-  return null;
+  return <MoveToast />;
 }

@@ -4,9 +4,11 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Box, Button, ButtonBase, Typography } from "@mui/material";
+import ArchiveOutlinedIcon from "@mui/icons-material/ArchiveOutlined";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import ForumOutlinedIcon from "@mui/icons-material/ForumOutlined";
 import { useSelector } from "react-redux";
-import { filterConversations, type Conversation } from "../../../conversations/conversationIndex";
+import { filterConversations, newestFirst, type Conversation } from "../../../conversations/conversationIndex";
 import { listTime } from "../../../conversations/dates";
 import type { ConversationMessage } from "../../../conversations/messages";
 import { spokenName } from "../../../components/common/NameText";
@@ -21,7 +23,7 @@ import { requestBodies } from "./bodyStore";
 import { ConversationAvatar } from "./ConversationAvatar";
 import { ConversationName, spokenConversation } from "./ConversationName";
 import { getConversationState, setConversationState, useConversationState } from "./conversationStore";
-import { resolveOpen, type OpenConversation } from "./openConversation";
+import { resolveArchived, resolveOpen, type OpenConversation } from "./openConversation";
 import { snippetOf, statusText } from "./messageText";
 
 /** Rows shown at first, and added by "Show more". */
@@ -156,7 +158,11 @@ const ConversationRow = memo(function ConversationRow({ conversation, ownNames, 
 export interface ConversationListProps {
   ownNames: string[];
   openConversation: OpenConversation | null;
-  onOpen: (conversation: Conversation) => void;
+  /** `archived`: only what is archived of it. */
+  onOpen: (conversation: Conversation, archived: boolean) => void;
+  /** The list of what is archived shows instead. Mail.tsx keeps it, so Back can leave it. */
+  showArchive: boolean;
+  onShowArchive: (on: boolean) => void;
   /** Only people whose name contains this. */
   filter?: string;
   /** How loading the received mail is going. */
@@ -178,9 +184,8 @@ export function useNow(): number {
 }
 
 export function ConversationList(props: ConversationListProps) {
-  const { ownNames, openConversation, onOpen, filter = "", status, errorMessage, onRetry, emptyHint, onCompose } = props;
+  const { ownNames, openConversation, onOpen, showArchive, onShowArchive, filter = "", status, errorMessage, onRetry, emptyHint, onCompose } = props;
   const { index, ready, sentStatus, sentAttempt } = useConversationState();
-  const openKey = resolveOpen(openConversation, index)?.key;
   const readState = useSelector((state: RootState) => state.mail.readState);
   const now = useNow();
   const [limit, setLimit] = useState(CONVERSATION_PAGE);
@@ -188,13 +193,30 @@ export function ConversationList(props: ConversationListProps) {
   const listRef = useRef<HTMLUListElement | null>(null);
   const filtering = Boolean(filter.trim());
 
-  const matches = useMemo(() => filterConversations(index.conversations, filter, "Notes to yourself"), [filter, index.conversations]);
+  const archived = useMemo(() => newestFirst(index.archivedByKey), [index.archivedByKey]);
+  const isArchive = showArchive && !filtering && archived.length > 0;
+  // It ran empty: the next thing archived must not swap the list.
+  const isDone = showArchive && ready && !archived.length;
+  useEffect(() => {
+    if (isDone) onShowArchive(false);
+  }, [isDone, onShowArchive]);
+  const openKey = (isArchive ? resolveArchived : resolveOpen)(openConversation, index)?.key;
+  const matches = useMemo(
+    () => (isArchive ? archived : filterConversations(index.conversations, filter, "Notes to yourself")),
+    [archived, filter, index.conversations, isArchive]
+  );
   const shown = matches.slice(0, limit);
-  useEffect(() => setLimit(CONVERSATION_PAGE), [filter]);
+  useEffect(() => setLimit(CONVERSATION_PAGE), [filter, isArchive]);
+  const switchRef = useRef<HTMLButtonElement | null>(null);
+  const switchList = (toArchive: boolean) => {
+    onShowArchive(toArchive);
+    // The pressed button goes away: focus moves to the one that leads back.
+    requestAnimationFrame(() => switchRef.current?.focus());
+  };
 
   // Rows re-render only when their own props change, so the handler is stable.
-  const onOpenRef = useRef(onOpen);
-  onOpenRef.current = onOpen;
+  const onOpenRef = useRef((conversation: Conversation) => onOpen(conversation, isArchive));
+  onOpenRef.current = conversation => onOpen(conversation, isArchive);
   const open = useCallback((conversation: Conversation) => onOpenRef.current(conversation), []);
 
   // One Tab stop for the whole list; the arrow keys move inside it.
@@ -212,21 +234,36 @@ export function ConversationList(props: ConversationListProps) {
 
   const retrySent = () => setConversationState({ sentAttempt: getConversationState().sentAttempt + 1, sentStatus: "loading" });
 
+  const toArchive = !filtering && !isArchive && archived.length > 0 && (
+    <Button
+      ref={switchRef}
+      onClick={() => switchList(true)}
+      startIcon={<ArchiveOutlinedIcon />}
+      color="inherit"
+      sx={{ width: "100%", minHeight: 56, px: 2.5, borderRadius: 0, justifyContent: "flex-start", textTransform: "none", fontWeight: 600, color: "text.secondary" }}
+    >
+      Archived · {archived.length}
+    </Button>
+  );
+
   if (filtering && !matches.length) return null;
-  if (!filtering && !index.conversations.length) {
+  if (!filtering && !isArchive && !index.conversations.length) {
     if (status === "error") return <ErrorState title="Your mail could not be loaded" message={errorMessage} onRetry={onRetry} />;
     if (status === "loading" || !ready || sentStatus === "loading") return <ListSkeleton />;
     return (
-      <EmptyState
-        icon={<ForumOutlinedIcon />}
-        title="No conversations yet"
-        hint={emptyHint}
-        action={
-          <Button variant="contained" onClick={onCompose} sx={{ minHeight: 44 }}>
-            Write your first message
-          </Button>
-        }
-      />
+      <>
+        <EmptyState
+          icon={<ForumOutlinedIcon />}
+          title={archived.length ? "No conversations here" : "No conversations yet"}
+          hint={archived.length ? "Everything is archived." : emptyHint}
+          action={
+            <Button variant="contained" onClick={onCompose} sx={{ minHeight: 44 }}>
+              {archived.length ? "Write a message" : "Write your first message"}
+            </Button>
+          }
+        />
+        {toArchive}
+      </>
     );
   }
 
@@ -247,13 +284,23 @@ export function ConversationList(props: ConversationListProps) {
           People
         </Typography>
       )}
-      <Box component="ul" ref={listRef} aria-label="Conversations" onKeyDown={onKeyDown} sx={{ m: 0, p: 0 }}>
+      {isArchive && (
+        <Button
+          ref={switchRef}
+          onClick={() => switchList(false)}
+          startIcon={<ArrowBackIcon />}
+          sx={theme => ({ width: "100%", minHeight: 48, px: 2.5, borderRadius: 0, justifyContent: "flex-start", textTransform: "none", fontWeight: 600, borderBottom: `1px solid ${theme.palette.divider}` })}
+        >
+          Back to conversations
+        </Button>
+      )}
+      <Box component="ul" ref={listRef} aria-label={isArchive ? "Archived conversations" : "Conversations"} onKeyDown={onKeyDown} sx={{ m: 0, p: 0 }}>
         {shown.map(conversation => (
           <ConversationRow
             key={conversation.key}
             conversation={conversation}
             ownNames={ownNames}
-            unread={unreadIn(conversation, readState)}
+            unread={isArchive ? 0 : unreadIn(conversation, readState)}
             open={conversation.key === openKey}
             tabbable={conversation.key === tabKey}
             now={now}
@@ -269,6 +316,7 @@ export function ConversationList(props: ConversationListProps) {
           </Button>
         </Box>
       )}
+      {toArchive}
     </Box>
   );
 }
