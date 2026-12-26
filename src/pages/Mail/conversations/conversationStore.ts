@@ -9,7 +9,9 @@ import type { MailRow } from "../../../conversations/messages";
 import { MAIL_SERVICE_TYPE } from "../../../constants/mail";
 import { base64ToUint8Array, uint8ArrayToObject } from "../../../utils/toBase64";
 import { isSentMailIdentifier } from "../mailIdentifier";
+import type { UndoToast } from "../../../components/common/UndoSnackbar";
 import { resetBodies, seedBody } from "./bodyStore";
+import type { TopicMove } from "./moves";
 
 export interface ConversationState {
   index: ConversationIndex;
@@ -20,9 +22,12 @@ export interface ConversationState {
   sentNow: MailRow[];
   /** Bumped by "Retry" on sent mail that did not load. */
   sentAttempt: number;
+  /** Topics going to the archive or back, until all their mail is known (moves.tsx). */
+  moves: ReadonlyMap<string, TopicMove>;
+  toast: UndoToast | null;
 }
 
-const INITIAL: ConversationState = { index: EMPTY_INDEX, ready: false, sentStatus: "loading", sentNow: [], sentAttempt: 0 };
+const INITIAL: ConversationState = { index: EMPTY_INDEX, ready: false, sentStatus: "loading", sentNow: [], sentAttempt: 0, moves: new Map(), toast: null };
 let state = INITIAL;
 const listeners = new Set<() => void>();
 

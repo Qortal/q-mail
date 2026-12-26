@@ -32,9 +32,11 @@ export interface Conversation extends TopicAssignment {
 }
 
 export interface ConversationIndex {
-  /** Newest activity first. */
+  /** Newest activity first, without what is archived. */
   conversations: Conversation[];
   byKey: ReadonlyMap<string, Conversation>;
+  /** What is archived of each conversation, as a conversation of its own. */
+  archivedByKey: ReadonlyMap<string, Conversation>;
   /** message key → conversation key. */
   conversationOf: ReadonlyMap<string, string>;
 }
@@ -46,11 +48,17 @@ export interface ConversationInput {
   ownNames: ReadonlySet<string>;
   bodyOf: (row: MailRow) => BodyEntry | undefined;
   nameOf?: RecipientNameLookup;
+  /** Archived mail, received and sent, by identifier. */
+  isArchived?: (id: string) => boolean;
 }
 
-export const EMPTY_INDEX: ConversationIndex = { conversations: [], byKey: new Map(), conversationOf: new Map() };
+export const EMPTY_INDEX: ConversationIndex = { conversations: [], byKey: new Map(), archivedByKey: new Map(), conversationOf: new Map() };
 
 const sameList = <T>(a: T[], b: T[]): boolean => a.length === b.length && a.every((item, index) => item === b[index]);
+
+/** Whether two maps hold the same objects under the same keys. */
+const sameEntries = <T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>): boolean =>
+  a.size === b.size && [...a].every(([key, item]) => b.get(key) === item);
 
 const sameMessage = (a: ConversationMessage, b: ConversationMessage): boolean =>
   a.body === b.body &&
@@ -76,17 +84,34 @@ function buildConversation(key: string, messages: ConversationMessage[]): Conver
   };
 }
 
+export const newestFirst = (byKey: ReadonlyMap<string, Conversation>): Conversation[] =>
+  Array.from(byKey.values()).sort((a, b) => b.latest.createdAt - a.latest.createdAt || (a.key < b.key ? -1 : 1));
+
+/**
+ * The identifiers that archive `messages`, own mail included, so a topic goes
+ * whole. One copy stands for own mail: the archive only keeps so many entries.
+ */
+export const archiveIdsOf = (messages: ConversationMessage[]): string[] =>
+  messages.flatMap(message => (message.inboxIds.length ? message.inboxIds : [message.copies[0].id]));
+
+/** Those that bring them back: any copy can be the archived one. */
+export const unarchiveIdsOf = (messages: ConversationMessage[]): string[] =>
+  Array.from(new Set(messages.flatMap(message => [...message.inboxIds, ...message.copies.map(row => row.id)])));
+
 export function createConversationIndexer(): { update: (input: ConversationInput) => ConversationIndex } {
   let messages = new Map<string, ConversationMessage>();
   let index = EMPTY_INDEX;
 
-  const update = ({ inboxRows, sentRows, ownNames, bodyOf, nameOf }: ConversationInput): ConversationIndex => {
+  const update = ({ inboxRows, sentRows, ownNames, bodyOf, nameOf, isArchived = () => false }: ConversationInput): ConversationIndex => {
     // The rows of each mail. Mail between the user's own names is in both lists.
     const groups = new Map<string, { copies: MailRow[]; inboxIds: string[] }>();
+    // A mail with one copy left in the inbox stays, without its archived copies.
+    const inInbox = new Set(inboxRows.filter(row => !isArchived(row.id)).map(row => messageKey(row.user, row.id)));
     const seen = new Set<string>();
     const add = (row: MailRow, fromInbox: boolean) => {
       if (!row?.id || !row.user) return;
       const key = messageKey(row.user, row.id);
+      if (fromInbox && inInbox.has(key) && isArchived(row.id)) return;
       const group = groups.get(key) || { copies: [], inboxIds: [] };
       groups.set(key, group);
       if (fromInbox && !group.inboxIds.includes(row.id)) group.inboxIds.push(row.id);
@@ -102,6 +127,7 @@ export function createConversationIndexer(): { update: (input: ConversationInput
 
     const nextMessages = new Map<string, ConversationMessage>();
     const members = new Map<string, ConversationMessage[]>();
+    const archived = new Map<string, ConversationMessage[]>();
     const conversationOf = new Map<string, string>();
     groups.forEach(({ copies, inboxIds }, key) => {
       if (copies.length > 1) copies.sort((a, b) => rowTime(a) - rowTime(b) || (a.id < b.id ? -1 : 1));
@@ -115,22 +141,28 @@ export function createConversationIndexer(): { update: (input: ConversationInput
       nextMessages.set(key, message);
       const conversation = conversationKeyOf(message);
       conversationOf.set(key, conversation);
-      const list = members.get(conversation);
+      const half = !inInbox.has(key) && copies.some(row => isArchived(row.id)) ? archived : members;
+      const list = half.get(conversation);
       if (list) list.push(message);
-      else members.set(conversation, [message]);
+      else half.set(conversation, [message]);
     });
 
-    const byKey = new Map<string, Conversation>();
-    members.forEach((list, key) => {
-      list.sort(byTime);
-      const previous = index.byKey.get(key);
-      byKey.set(key, previous && sameList(previous.messages, list) ? previous : buildConversation(key, list));
-    });
-    const conversations = Array.from(byKey.values()).sort(
-      (a, b) => b.latest.createdAt - a.latest.createdAt || (a.key < b.key ? -1 : 1)
-    );
+    const build = (half: Map<string, ConversationMessage[]>, before: ReadonlyMap<string, Conversation>) => {
+      const built = new Map<string, Conversation>();
+      half.forEach((list, key) => {
+        list.sort(byTime);
+        const previous = before.get(key);
+        built.set(key, previous && sameList(previous.messages, list) ? previous : buildConversation(key, list));
+      });
+      return built;
+    };
+    const byKey = build(members, index.byKey);
+    const archivedByKey = build(archived, index.archivedByKey);
+    const conversations = newestFirst(byKey);
     messages = nextMessages;
-    if (!sameList(conversations, index.conversations)) index = { conversations, byKey, conversationOf };
+    if (!sameList(conversations, index.conversations) || !sameEntries(archivedByKey, index.archivedByKey)) {
+      index = { conversations, byKey, archivedByKey, conversationOf };
+    }
     return index;
   };
 

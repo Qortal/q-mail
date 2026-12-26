@@ -998,14 +998,6 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     normalizedUserName,
     selectedInboxInstanceName,
   ]);
-  // The combined inbox without the archived, whichever inbox is on screen.
-  const inboxRowsForConversations = useMemo(
-    () =>
-      conversationViewOn
-        ? combinedInboxMessages.filter(row => !isArchivedId(archived, getMessageIdentifier(row)))
-        : [],
-    [archived, combinedInboxMessages, conversationViewOn]
-  );
   // Archived alias mail lives in AliasMail's rows (fed back through
   // watchedAliasRecentMessages), not in the combined inbox.
   const archivedForList = useMemo(() => {
@@ -3181,7 +3173,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   }, []);
   const conversationTokenRef = useRef(0);
   const showConversation = useCallback(
-    (target: Pick<OpenConversation, "key" | "message">) => {
+    (target: Pick<OpenConversation, "key" | "message" | "archived">) => {
       conversationTokenRef.current += 1;
       newestReceivedRef.current = null;
       setOpenConversation({ token: conversationTokenRef.current, marked: new Set(), ...target });
@@ -3189,6 +3181,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     []
   );
   const closeConversation = useCallback(() => setOpenConversation(null), []);
+  const [showConversationArchive, setShowConversationArchive] = useState(false);
   const setNewestReceived = useCallback(
     (row: { user: string; id: string } | null) => {
       // Null is the feed going away: the last one is still needed when the
@@ -3199,6 +3192,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   );
   useEffect(() => {
     setOpenConversation(null);
+    setShowConversationArchive(false);
   }, [user?.address, user?.name]);
   // The setting was changed with something open: stay on it in the other view.
   const viewSettingRef = useRef({ on: conversationViewOn, address: user?.address });
@@ -3221,6 +3215,10 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationViewOn, user?.address]);
   const isConversationOpen = isConversationView && Boolean(openConversation);
+  // "Open full message" also opens archived mail, with the inbox still active.
+  const readerShowsArchived =
+    isArchivedViewActive ||
+    (isConversationView && isArchivedId(archived, message?.id));
 
   // ---- keyboard shortcuts (≥ 600 px, not touch-only; src/hooks/useKeyboardShortcuts.ts)
   // j/k move through the list the pane shows (the inbox search results or
@@ -3270,7 +3268,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       },
       archive: () => {
         if (!isReadingOpen || !(isInboxViewActive || isArchivedViewActive)) return false;
-        if (isArchivedViewActive) unarchiveMessages([message]);
+        if (readerShowsArchived) unarchiveMessages([message]);
         else archiveMessages([message]);
         closeOpenMessage();
       },
@@ -3491,15 +3489,17 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           <ConversationList
             ownNames={ownedNameCandidates}
             openConversation={openConversation}
-            onOpen={conversation => {
+            onOpen={(conversation, archivedPart) => {
               const show = () => {
                 closeOpenMessage();
                 const { publisher, copies } = conversation.latest;
-                showConversation({ key: conversation.key, message: { user: publisher, id: copies[0].id } });
+                showConversation({ key: conversation.key, message: { user: publisher, id: copies[0].id }, archived: archivedPart });
               };
               if (conversationComposer) conversationComposer.leave(show);
               else show();
             }}
+            showArchive={showConversationArchive}
+            onShowArchive={setShowConversationArchive}
             filter={inboxSearchQuery}
             status={
               isLoading || isLoadingCombinedAliasInbox
@@ -3665,12 +3665,12 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const readerCanArchive = isInboxViewActive || isArchivedViewActive || isAliasesViewActive;
   const readerCanMarkUnread = readerCanArchive;
   const readerArchive = (target: any) => {
-    if (isArchivedViewActive) unarchiveMessages([target]);
+    if (readerShowsArchived) unarchiveMessages([target]);
     else archiveMessages([target]);
     closeOpenMessage();
     dispatch(
       setNotification({
-        msg: isArchivedViewActive ? "Moved to inbox" : "Archived. Find it under Archived.",
+        msg: readerShowsArchived ? "Moved to inbox" : "Archived. Find it under Archived.",
         alertType: "success",
       })
     );
@@ -3727,7 +3727,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             alias={activeAliasInboxName}
             onClose={closeOpenMessage}
             onArchive={readerCanArchive ? readerArchive : undefined}
-            archived={isArchivedViewActive}
+            archived={readerShowsArchived}
             onMarkUnread={readerCanMarkUnread ? readerMarkUnread : undefined}
           />
           </React.Suspense>
@@ -3749,8 +3749,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           onMarkRead={markMessagesAsRead}
           onMarkUnread={markMessagesAsUnread}
           onArchive={archiveMessages}
+          onUnarchive={unarchiveMessages}
           onForward={openForwardComposerFromMessage}
-          onOpenFull={(name, id, row) => void openMessage(name, id, row)}
+          onOpenFull={(name, id, row) =>
+            void openMessage(name, id, row, undefined, isArchivedId(archived, id) ? { autoMarkRead: false } : undefined)
+          }
           onNewestReceived={setNewestReceived}
           onComposerChange={onConversationComposer}
         />
@@ -3787,6 +3790,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     ? conversationComposer
       ? `conversation-compose:${conversationComposer.count}`
       : "conversation"
+    : isConversationView && showConversationArchive && !hasSearchQuery
+    ? "conversation-archive"
     : isThreadsView && selectedGroup
     ? "thread-group"
     : activeAliasInboxName
@@ -3801,6 +3806,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       else if (phoneSubPaneKey === "message") closeOpenMessage();
       else if (phoneSubPaneKey === "opening") onOk(undefined);
       else if (phoneSubPaneKey === "conversation") closeConversation();
+      else if (phoneSubPaneKey === "conversation-archive") setShowConversationArchive(false);
       else if (phoneSubPaneKey?.startsWith("conversation-compose")) conversationComposer?.leave();
       else if (phoneSubPaneKey === "thread-group") {
         setSelectedGroup(null);
@@ -4021,7 +4027,10 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             <React.Suspense fallback={null}>
               <ConversationSync
                 address={user?.address || ""}
-                inboxRows={inboxRowsForConversations}
+                inboxRows={combinedInboxMessages}
+                archived={archived}
+                onArchive={archiveMessages}
+                onUnarchive={unarchiveMessages}
                 ownNames={ownedNameCandidates}
                 sentNames={allMailSentNames}
                 openedMessages={hashMapMailMessages}

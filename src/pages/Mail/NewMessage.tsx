@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,7 +28,10 @@ import ShortUniqueId from "short-unique-id";
 import { useDispatch, useSelector } from "react-redux";
 import { RootState } from "../../state/store";
 import { useDropzone } from "react-dropzone";
+import AttachFileOutlinedIcon from "@mui/icons-material/AttachFileOutlined";
 import CloseIcon from "@mui/icons-material/Close";
+import DeleteOutlineIcon from "@mui/icons-material/DeleteOutlineOutlined";
+import SendRoundedIcon from "@mui/icons-material/SendRounded";
 import { setNotification } from "../../state/features/notificationsSlice";
 import { useParams } from "react-router-dom";
 import { objectToBase64, toBase64 } from "../../utils/toBase64";
@@ -59,6 +63,8 @@ import { SendNewMessage } from "../../assets/svgs/SendNewMessage";
 import { ComposeAttachments } from "./ComposeAttachments";
 import { composeItemsFromFiles, extensionOfFile, withinSizeLimit } from "./composeFiles";
 import { AttachDropZone } from "./AttachDropZone";
+import { composeBarSx, composeRowSx, FormattingIcon, keepFocus, roundButtonSx, sendButtonSx, subjectFieldSx } from "./composeRow";
+import { useComposeBar } from "./useComposeBar";
 import { formatFullTimestamp } from "../../utils/time";
 import { readerMailDate } from "./readerTime";
 import { extractTextFromSlate } from "../../utils/extractTextFromSlate";
@@ -317,6 +323,14 @@ interface NewMessageProps {
    * repeated.
    */
   compact?: boolean;
+  /** Compact form: the start of its top line, in front of To and From. */
+  compactTitle?: React.ReactNode;
+  /** Compact form: the end of its top line. */
+  compactEnd?: React.ReactNode;
+  /** Compact form: opens with the file picker, or with the formatting bar. */
+  startWith?: "files" | "format";
+  /** Compact form: fills the space it is given. "wide" is for a low one, with the buttons beside the text. */
+  fill?: "full" | "wide";
   /** How many files are attached: those are lost when the composer goes away. */
   onAttachmentCount?: (count: number) => void;
   /** Mail was published: the request Hub was given. */
@@ -405,6 +419,10 @@ export const NewMessage = ({
   openedMessagesById,
   composePrefill = null,
   compact = false,
+  compactTitle,
+  compactEnd,
+  startWith,
+  fill,
   onAttachmentCount,
   onMailSent,
   onThreadPublished,
@@ -452,6 +470,7 @@ export const NewMessage = ({
   const [ccMissing, setCcMissing] = useState<string[]>([]);
   const [draftCcPending, setDraftCcPending] = useState<string[]>([]);
   const [compactDetailsOpen, setCompactDetailsOpen] = useState(false);
+  const [formattingOpen, setFormattingOpen] = useState(startWith === "format");
   // Names typed into Cc/Bcc but not added yet: Send waits for them.
   const [ccPending, setCcPending] = useState("");
   const [bccPending, setBccPending] = useState("");
@@ -1665,7 +1684,8 @@ export const NewMessage = ({
     if (!compact) return;
     return () => pendingSaveRef.current?.();
   }, [compact]);
-  useEffect(() => {
+  // With the file on screen, not after: closing right then must ask too.
+  useLayoutEffect(() => {
     onAttachmentCount?.(attachments.length);
   }, [attachments.length, onAttachmentCount]);
 
@@ -1683,12 +1703,15 @@ export const NewMessage = ({
   }, [replyBodyText, replyPreviewMode, replyPreviewText]);
 
   // The drop zone is the attach row; its button opens the file picker.
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const { stacked: barStacked, resumeWriting } = useComposeBar(barRef, { enabled: compact, value, fill });
   const dropzone = useDropzone({
     maxSize,
     noClick: true,
     noKeyboard: true,
     onDrop: acceptedFiles => {
       setAttachments(prev => [...prev, ...composeItemsFromFiles(acceptedFiles)]);
+      if (acceptedFiles.length) resumeWriting();
     },
     onDropRejected: () => {
       dispatch(
@@ -1699,6 +1722,13 @@ export const NewMessage = ({
       );
     },
   });
+
+  // The paperclip was pressed before the composer was there.
+  const openFilePickerRef = useRef(startWith === "files" ? dropzone.open : null);
+  useEffect(() => {
+    openFilePickerRef.current?.();
+    openFilePickerRef.current = null;
+  }, []);
 
   // Files dropped on the editor are attached, as on the attach row.
   const attachDroppedFiles = useCallback(
@@ -2121,6 +2151,7 @@ export const NewMessage = ({
       const addedFiles = attachments.filter(item => !item?.forwardKey).length;
       return composerHasContent(addedFiles) && !matchesStoredDraft();
     },
+    isUntouched: () => !composerHasContent() && !compactDetailsOpen,
     confirmDiscard: async () => {
       const confirmed = await showDiscardModal();
       if (confirmed) clearStoredDraft();
@@ -2153,8 +2184,95 @@ export const NewMessage = ({
     !(compactDetailsOpen || showAlias || showBCC || isGroupTarget || recipientCheck?.status === "missing");
   const compactRow = compactSummary ? { "data-compact-row": "" } : undefined;
 
+  // The topic is named above; a draft may have changed it.
+  const subjectIsGiven = Boolean(replyTo || composePrefill?.subject) && subject === initialSubjectRef.current;
+  const hasContent = compact && composerHasContent();
+  const editor = (
+    <TextEditor
+      className={compact ? "qmail-compact-editor" : "qmail-compose-editor"}
+      showToolbar={!compact || formattingOpen}
+      onDropFiles={attachDroppedFiles}
+      inlineContent={value}
+      setInlineContent={(val: string, source?: string) => {
+        if (source === "user") {
+          bodyBaselineFrozenRef.current = true;
+          bodyEditedRef.current = true;
+        } else if (!bodyBaselineFrozenRef.current) {
+          // Quill's own rewrite of the starting content.
+          initialValueRef.current = val;
+        }
+        setValue(val);
+      }}
+      placeholder={
+        compact ? "Message" : replyTo ? "Write your reply here" : "Write your message here"
+      }
+      autoFocus={Boolean(replyTo) || (compact && Boolean(composePrefill?.subject))}
+      focusToken={replyTo?.id || null}
+    />
+  );
+
+  const errorAlert = composeError && (
+    <Alert
+      severity="error"
+      onClose={() => setComposeError(null)}
+      action={
+        composeError.retry === "thread-header" ? (
+          <Button
+            color="inherit"
+            size="small"
+            onClick={() => void retryThreadHeader()}
+            sx={{ minHeight: 36 }}
+          >
+            Retry
+          </Button>
+        ) : undefined
+      }
+      sx={{ alignItems: "center", fontSize: "0.875rem" }}
+    >
+      {composeError.text}
+    </Alert>
+  );
+
   const composerContent = (
     <>
+      {compact && (
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, minWidth: 0, flexShrink: 0, pl: 1.5, pr: 0.5 }}>
+          {compactTitle}
+          {compactSummary ? (
+            <Button
+              color="inherit"
+              onClick={() => setCompactDetailsOpen(true)}
+              aria-label="Edit recipients and sender"
+              title="Edit recipients and sender"
+              sx={{
+                flex: "1 1 0",
+                minWidth: 44,
+                minHeight: 44,
+                px: 1,
+                justifyContent: "flex-start",
+                textTransform: "none",
+                fontWeight: 400,
+                fontSize: "0.875rem",
+                color: "var(--qmail-compose-muted)",
+              }}
+            >
+              <Box component="span" sx={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                To{" "}
+                {[resolvedTarget?.label || "…", ...ccNames.map(chip => chip.name)].map((name, index) => (
+                  <React.Fragment key={`${index}-${name}`}>
+                    {index > 0 && ", "}
+                    <NameText name={name} />
+                  </React.Fragment>
+                ))}
+                {waitsForCc ? ", …" : ""} · From <NameText name={fromName} />
+              </Box>
+            </Button>
+          ) : (
+            <Box sx={{ flex: 1 }} />
+          )}
+          {compactEnd}
+        </Box>
+      )}
       <InstanceListContainer
         data-pane-scroll
         sx={[{
@@ -2172,10 +2290,14 @@ export const NewMessage = ({
         } : {
           gap: "1rem"
         }, compact && {
-          padding: "0.25rem 1rem 0.5rem",
-          gap: "0.5rem",
+          // Nothing but rows for the unusual: gone while there are none.
+          flex: "0 1 auto",
+          minHeight: attachments.length || !subjectIsGiven || !compactSummary ? 56 : 0,
+          backgroundColor: "transparent",
+          padding: "0 1rem",
+          gap: 0,
           "& [data-compact-row]": { display: "none" }
-        }]}
+        }, Boolean(fill) && { maxHeight: "40%" }]}
       >
         <Box
           sx={[{
@@ -2190,28 +2312,6 @@ export const NewMessage = ({
             gap: "0.5rem"
           }]}
         >
-          {compactSummary && (
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
-              <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: "0.9rem", color: "var(--qmail-compose-muted)" }}>
-                To{" "}
-                {[resolvedTarget?.label || "…", ...ccNames.map(chip => chip.name)].map((name, index) => (
-                  <React.Fragment key={`${index}-${name}`}>
-                    {index > 0 && ", "}
-                    <NameText name={name} />
-                  </React.Fragment>
-                ))}
-                {waitsForCc ? ", …" : ""} · From <NameText name={fromName} />
-              </Typography>
-              <Button
-                size="small"
-                onClick={() => setCompactDetailsOpen(true)}
-                aria-label="Edit recipients and sender"
-                sx={{ minHeight: 44, textTransform: "none", flexShrink: 0 }}
-              >
-                Edit
-              </Button>
-            </Box>
-          )}
           <NewMessageInputRow {...compactRow}>
             <NewMessageAliasContainer
               sx={{
@@ -2752,36 +2852,36 @@ export const NewMessage = ({
           )}
 
           {/* Mail order: From, To, alias, Cc, Bcc, then Subject. */}
-          <NewMessageInputRow sx={{ width: "100%" }} {...(replyTo ? compactRow : undefined)}>
+          <NewMessageInputRow sx={{ width: "100%" }} {...(subjectIsGiven ? compactRow : undefined)}>
             <Input
               id="standard-adornment-name"
               value={subject}
               onChange={e => {
                 setSubject(e.target.value);
               }}
-              placeholder="Subject"
+              placeholder={compact ? "Topic name" : "Subject"}
               // A new topic starts with its subject.
               autoFocus={compact && !replyTo && !composePrefill?.subject}
               disableUnderline
               autoComplete="off"
               autoCorrect="off"
-              sx={{
+              sx={[{
                 width: "100%",
                 color: "var(--new-message-text)",
                 "& .MuiInput-input::placeholder": {
                   color: "var(--qmail-compose-placeholder) !important",
-                  fontSize: "1.25rem",
+                  fontSize: compact ? "1rem" : "1.25rem",
                   fontStyle: "normal",
                   fontWeight: 400,
                   lineHeight: "120%",
                   letterSpacing: "0.15px",
                   opacity: 1,
                 },
-              }}
+              }, compact && subjectFieldSx]}
             />
           </NewMessageInputRow>
 
-          <AttachDropZone dropzone={dropzone} count={attachments.length} />
+          {!compact && <AttachDropZone dropzone={dropzone} count={attachments.length} />}
 
           <ComposeAttachments
             attachments={attachments}
@@ -2882,6 +2982,7 @@ export const NewMessage = ({
         {/* The pane scrolls, not this column: neither it nor the reply card
             may shrink below its content, or the card collapses under the
             editor's minimum height and its buttons spill over the toolbar. */}
+        {!compact && (
         <Box
           sx={{
             display: "flex",
@@ -2890,7 +2991,7 @@ export const NewMessage = ({
             gap: "0.75rem",
           }}
         >
-          {replyTo && !compact && (
+          {replyTo && (
             <Box
               sx={[{
                 border: "1px solid var(--qmail-shell-border)",
@@ -3046,36 +3147,73 @@ export const NewMessage = ({
               minHeight: "15rem"
             } : {
               minHeight: "18rem"
-            }, compact && {
-              minHeight: "9rem"
             }, {
               // A short frame (landscape, or the keyboard up) can't spare 15rem.
               [`@media ${SHORT_FRAME_MEDIA}`]: { minHeight: "6rem" }
             }]}
           >
-            <TextEditor
-              className="qmail-compose-editor"
-              onDropFiles={attachDroppedFiles}
-              inlineContent={value}
-              setInlineContent={(val: string, source?: string) => {
-                if (source === "user") {
-                  bodyBaselineFrozenRef.current = true;
-                  bodyEditedRef.current = true;
-                } else if (!bodyBaselineFrozenRef.current) {
-                  // Quill's own rewrite of the starting content.
-                  initialValueRef.current = val;
-                }
-                setValue(val);
-              }}
-              placeholder={
-                replyTo ? "Write your reply here" : "Write your message here"
-              }
-              autoFocus={Boolean(replyTo) || (compact && Boolean(composePrefill?.subject))}
-              focusToken={replyTo?.id || null}
-            />
+            {editor}
           </Box>
         </Box>
+        )}
       </InstanceListContainer>
+      {compact ? (
+        <Box
+          {...dropzone.getRootProps()}
+          sx={[composeRowSx, { flex: fill ? "1 1 0" : "0 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }]}
+        >
+          <input {...dropzone.getInputProps()} />
+          {errorAlert}
+          <Box
+            ref={barRef}
+            sx={composeBarSx}
+            data-stacked={barStacked ? "" : undefined}
+            data-filled={hasContent ? "" : undefined}
+            data-fill={fill}
+            // "More" keeps the cursor too; the other buttons there do so already.
+            onMouseDown={event => {
+              if ((event.target as HTMLElement).closest(".qmail-more-button")) keepFocus(event);
+            }}
+          >
+            <IconButton
+              data-slot="attach"
+              data-attach-files=""
+              onClick={dropzone.open}
+              onMouseDown={keepFocus}
+              aria-label={attachments.length ? "Attach more files" : "Attach files"}
+              title="Attach files"
+              sx={roundButtonSx}
+            >
+              <AttachFileOutlinedIcon />
+            </IconButton>
+            <IconButton
+              data-slot="format"
+              onClick={() => setFormattingOpen(open => !open)}
+              onMouseDown={keepFocus}
+              aria-label="Formatting"
+              aria-expanded={formattingOpen}
+              title={formattingOpen ? "Hide formatting" : "Formatting"}
+              sx={[roundButtonSx, formattingOpen && { color: "primary.main" }]}
+            >
+              <FormattingIcon />
+            </IconButton>
+            {editor}
+            <IconButton data-slot="discard" onClick={() => void requestDiscard()} aria-label="Discard" title="Discard" sx={roundButtonSx}>
+              <DeleteOutlineIcon fontSize="small" />
+            </IconButton>
+            <IconButton
+              data-slot="send"
+              onClick={sendMail}
+              disabled={isOpenMultiplePublish || waitsForCc}
+              aria-label={sendButtonLabel}
+              title={`${sendButtonLabel} (Ctrl+Enter, or ⌘+Enter on Mac)`}
+              sx={sendButtonSx}
+            >
+              <SendRoundedIcon fontSize="small" />
+            </IconButton>
+          </Box>
+        </Box>
+      ) : (
       <InstanceFooter
         sx={[{
           backgroundColor: "var(--qmail-compose-footer-surface)",
@@ -3087,31 +3225,9 @@ export const NewMessage = ({
           padding: "0.6rem 0.75rem calc(env(safe-area-inset-bottom, 0px) + 0.6rem)"
         } : {
           padding: "0.85rem 2rem"
-        }, compact && {
-          padding: "0.5rem 1rem calc(env(safe-area-inset-bottom, 0px) + 0.5rem)"
         }]}
       >
-        {composeError && (
-          <Alert
-            severity="error"
-            onClose={() => setComposeError(null)}
-            action={
-              composeError.retry === "thread-header" ? (
-                <Button
-                  color="inherit"
-                  size="small"
-                  onClick={() => void retryThreadHeader()}
-                  sx={{ minHeight: 36 }}
-                >
-                  Retry
-                </Button>
-              ) : undefined
-            }
-            sx={{ alignItems: "center", fontSize: "0.875rem" }}
-          >
-            {composeError.text}
-          </Alert>
-        )}
+        {errorAlert}
         <Box
           sx={{
             display: "flex",
@@ -3197,6 +3313,7 @@ export const NewMessage = ({
           </Button>
         </Box>
       </InstanceFooter>
+      )}
     </>
   );
 
@@ -3215,7 +3332,7 @@ export const NewMessage = ({
       }, compact && {
         // As tall as its content, up to what the conversation leaves it.
         height: "auto",
-        flex: "0 1 auto"
+        flex: fill ? "1 1 0" : "0 1 auto"
       }]}
     >
       {!inlineMode && !hideButton && (
@@ -3240,7 +3357,7 @@ export const NewMessage = ({
             minHeight: 0,
             width: "100%",
             background: "var(--Mail-Background)",
-          }, compact && { height: "auto", flex: "0 1 auto" }]}
+          }, compact && { height: "auto", flex: fill ? "1 1 0" : "0 1 auto" }]}
         >
           {composerContent}
         </Box>

@@ -3,25 +3,33 @@
  * as filters and a composer bar below. Older messages load when the user
  * scrolls up to them.
  */
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Button, Chip, IconButton, Typography } from "@mui/material";
+import AddIcon from "@mui/icons-material/Add";
+import ArchiveOutlinedIcon from "@mui/icons-material/ArchiveOutlined";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import CloseIcon from "@mui/icons-material/Close";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
+import UnarchiveOutlinedIcon from "@mui/icons-material/UnarchiveOutlined";
 import { useSelector } from "react-redux";
 import type { Conversation } from "../../../conversations/conversationIndex";
+import type { Topic } from "../../../conversations/topics";
 import { dayKey, dayLabel } from "../../../conversations/dates";
 import type { ConversationMessage } from "../../../conversations/messages";
 import { LoadMoreSentinel, EmptyState, ListSkeleton } from "../../../layout/states";
+import { OverlayBackClose } from "../../../layout/OverlayBackClose";
 import { PaneHeader } from "../../../layout/PaneHeader";
 import type { RootState } from "../../../state/store";
 import { requestBodies, retryBody } from "./bodyStore";
 import { planNewTopic, planReply, planReplyTo, type ComposePlan } from "./composePlan";
-import { ComposerBar, OpenComposer, type LeaveComposer } from "./ConversationComposer";
+import { ComposerBar, OpenComposer, type LeaveComposer, type StartWith } from "./ConversationComposer";
 import { ConversationAvatar } from "./ConversationAvatar";
 import { isUnread, useNow } from "./ConversationList";
 import { ConversationName, spokenConversation } from "./ConversationName";
 import { useConversationState } from "./conversationStore";
-import { resolveOpen, type OpenConversation } from "./openConversation";
+import { moveMessage, moveTopic } from "./moves";
+import { useRowMenu } from "../useRowMenu";
+import { resolveArchived, resolveOpen, type OpenConversation } from "./openConversation";
 import { MessageBubble, type BubbleActions } from "./MessageBubble";
 
 /** Messages shown and decrypted at first, and added each time older ones are asked for. */
@@ -42,6 +50,8 @@ export interface ConversationFeedProps {
   onMarkRead: (rows: Array<{ id: string }>) => void;
   onMarkUnread: (rows: Array<{ id: string }>) => void;
   onArchive: (rows: Array<{ id: string }>) => void;
+  /** Moves archived mail back. */
+  onUnarchive: (rows: Array<{ id: string }>) => void;
   onForward: (body: any) => void;
   onOpenFull: (user: string, id: string, row: any) => void;
   /** The newest received message on show, for going back to the usual inbox. */
@@ -51,25 +61,81 @@ export interface ConversationFeedProps {
 }
 
 export function ConversationFeed(props: ConversationFeedProps) {
-  const { open, onePane, onClose } = props;
+  const { open, onePane, onClose, ownNames, onArchive, onUnarchive } = props;
   const { index, ready } = useConversationState();
-  const conversation = resolveOpen(open, index);
-  if (conversation) return <Feed key={open.token} {...props} conversation={conversation} />;
+  const live = resolveOpen(open, index);
+  const archived = resolveArchived(open, index);
+  const [picked, setPicked] = useState<{ token: number; archived: boolean } | null>(null);
+  const wantsArchived = picked?.token === open.token ? picked.archived : Boolean(open.archived);
+  const showArchived = (on: boolean) => {
+    setPicked({ token: open.token, archived: on });
+    // The pressed button goes away with the feed it was on.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-conversation-focus]")?.focus());
+  };
+  // Nothing archived is left to show: the next message that is archived must
+  // not bring the archive back over an open composer.
+  const isDone = ready && wantsArchived && !archived && Boolean(live);
+  useEffect(() => {
+    if (isDone) setPicked({ token: open.token, archived: false });
+  }, [isDone, open.token]);
+
+  const leave = useRef<LeaveComposer | null>(null);
+  const { onComposerChange } = props;
+  const setLeave = useCallback(
+    (next: LeaveComposer | null) => {
+      leave.current = next;
+      onComposerChange(next);
+    },
+    [onComposerChange]
+  );
+  const mover = { archive: onArchive, unarchive: onUnarchive };
+  // Taking "moved back" back can empty the topics, and the composer goes with them.
+  const undoing = (toArchive: boolean) => (undo: () => void) => (!toArchive && leave.current ? leave.current(undo) : undo());
+
+  const shown = wantsArchived && archived ? archived : live;
+  const isArchive = Boolean(shown) && shown === archived;
+  // Opened from the topics: Back leads there first.
+  const fromTopics = isArchive && !open.archived && Boolean(live);
   return (
     <>
-      <PaneHeader title="Conversation" onBack={onePane ? onClose : undefined} backLabel="Back to conversations" actions={onePane ? undefined : <CloseButton onClose={onClose} />} />
-      {ready ? (
-        <EmptyState
-          title="This conversation is empty"
-          hint="Its messages were archived or deleted."
-          action={
-            <Button variant="outlined" onClick={onClose} sx={{ minHeight: 44 }}>
-              Back to conversations
-            </Button>
-          }
+      <OverlayBackClose open={fromTopics} onClose={() => showArchived(false)} enabled={onePane} />
+      {shown ? (
+        <Feed
+          key={`${open.token}${isArchive ? "-archived" : ""}`}
+          {...props}
+          onComposerChange={setLeave}
+          conversation={shown}
+          isArchive={isArchive}
+          fromTopics={fromTopics}
+          otherCount={(isArchive ? live : archived)?.messages.length ?? 0}
+          onSwitch={() => showArchived(!isArchive)}
+          onMoveMessage={(message, toArchive) => moveMessage(message, toArchive, mover, undoing(toArchive))}
+          onMoveTopic={(key, label, toArchive) => moveTopic(shown, { key, label }, toArchive, ownNames, mover, undoing(toArchive))}
         />
       ) : (
-        <ListSkeleton rows={4} />
+        <>
+          <PaneHeader title="Conversation" onBack={onePane ? onClose : undefined} backLabel="Back to conversations" actions={onePane ? undefined : <CloseButton onClose={onClose} />} />
+          {ready ? (
+            <EmptyState
+              title={archived ? "Everything here is archived" : "This conversation is empty"}
+              hint={archived ? "New mail brings the conversation back to your inbox." : "Its messages were archived or deleted."}
+              action={
+                <Box sx={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 1 }}>
+                  {archived && (
+                    <Button variant="contained" onClick={() => showArchived(true)} sx={{ minHeight: 44 }}>
+                      Show archived
+                    </Button>
+                  )}
+                  <Button data-conversation-focus="" variant="outlined" onClick={onClose} sx={{ minHeight: 44 }}>
+                    Back to conversations
+                  </Button>
+                </Box>
+              }
+            />
+          ) : (
+            <ListSkeleton rows={4} />
+          )}
+        </>
       )}
     </>
   );
@@ -86,50 +152,121 @@ interface TopicBarProps {
   active: string | null;
   /** Older messages are still locked, so the counts can grow. */
   more: boolean;
+  isArchive: boolean;
+  /** Messages in the archive, or outside it when the archive is showing. */
+  otherCount: number;
   onPick: (key: string | null) => void;
+  /** To the archive and back. */
+  onSwitch: () => void;
+  /** The header's Back leads to the topics already. */
+  backInHeader: boolean;
+  onMove: (key: string, label: string) => void;
+  /** Null while nothing can be written. */
+  onNewTopic: (() => void) | null;
 }
 
-const TopicBar = memo(function TopicBar({ conversation, active, more, onPick }: TopicBarProps) {
-  const chip = (key: string | null, label: string, count: string) => (
+const chipSx = { height: 36, maxWidth: 280, borderRadius: 999, fontSize: "0.9rem", fontWeight: 500, flexShrink: 0 };
+
+function TopicBar({ conversation, active, more, isArchive, otherCount, onPick, onSwitch, backInHeader, onMove, onNewTopic }: TopicBarProps) {
+  const menu = useRowMenu<Topic>();
+  const barRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    // A mouse wheel only turns up and down.
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaX || !event.deltaY || bar.scrollWidth <= bar.clientWidth) return;
+      event.preventDefault();
+      bar.scrollLeft += event.deltaY;
+    };
+    bar.addEventListener("wheel", onWheel, { passive: false });
+    return () => bar.removeEventListener("wheel", onWheel);
+  }, []);
+  // A topic picked from a message can be out of sight here.
+  useEffect(() => {
+    const bar = barRef.current;
+    const chip = bar?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (!bar || !chip) return;
+    if (chip.offsetLeft < bar.scrollLeft) bar.scrollLeft = chip.offsetLeft - 16;
+    else if (chip.offsetLeft + chip.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = chip.offsetLeft + chip.offsetWidth - bar.clientWidth + 16;
+  }, [active]);
+
+  const chip = (key: string | null, label: string, count: string, topic?: Topic) => (
     <Chip
       key={key === null ? "all" : `topic:${key}`}
       label={`${label} · ${count}`}
       onClick={() => onPick(key)}
+      {...(topic && menu.triggerFor(topic))}
+      title={topic ? `${label} (right-click or hold for more)` : undefined}
       aria-pressed={active === key}
       color={active === key ? "primary" : "default"}
       variant={active === key ? "filled" : "outlined"}
-      sx={{ height: 36, maxWidth: 280, borderRadius: 999, fontSize: "0.9rem", fontWeight: active === key ? 600 : 500, flexShrink: 0 }}
+      sx={{ ...chipSx, fontWeight: active === key ? 600 : 500 }}
     />
   );
   const plus = more ? "+" : "";
   return (
     <Box
+      ref={barRef}
       role="group"
-      aria-label="Topics"
+      aria-label={isArchive ? "Archived topics" : "Topics"}
       sx={theme => ({
+        position: "relative",
         display: "flex",
         gap: 1,
         px: 2,
         py: 1,
         flexShrink: 0,
         overflowX: "auto",
-        scrollbarWidth: "thin",
+        overscrollBehaviorX: "contain",
+        scrollbarWidth: "none",
+        "&::-webkit-scrollbar": { display: "none" },
         borderBottom: `1px solid ${theme.palette.divider}`,
       })}
     >
+      {isArchive ? (
+        otherCount > 0 && !backInHeader && <Chip icon={<ArrowBackIcon fontSize="small" />} label="Back to topics" onClick={onSwitch} variant="outlined" sx={chipSx} />
+      ) : (
+        <Chip icon={<AddIcon fontSize="small" />} label="New topic" onClick={() => onNewTopic?.()} disabled={!onNewTopic} variant="outlined" sx={chipSx} />
+      )}
       {chip(null, "All", String(conversation.messages.length))}
-      {conversation.topics.map(topic => chip(topic.key, topic.label, `${topic.count}${plus}`))}
+      {conversation.topics.map(topic => chip(topic.key, topic.label, `${topic.count}${plus}`, topic))}
+      {!isArchive && otherCount > 0 && (
+        <Chip icon={<ArchiveOutlinedIcon fontSize="small" />} label={`Archived · ${otherCount}`} onClick={onSwitch} variant="outlined" sx={chipSx} />
+      )}
+      {menu.renderMenu(topic => ({
+        title: topic.label,
+        ariaLabel: `Actions for the topic ${topic.label}`,
+        actions: [
+          isArchive
+            ? { id: "unarchive", label: "Move topic back", onSelect: () => onMove(topic.key, topic.label) }
+            : { id: "archive", label: "Archive topic", onSelect: () => onMove(topic.key, topic.label) },
+        ],
+      }))}
     </Box>
   );
-});
+}
 
-function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
-  const { conversation, ownNames, onePane, hidden, onClose, onMarkRead } = props;
+interface FeedProps extends ConversationFeedProps {
+  conversation: Conversation;
+  /** Shows what is archived: nothing is written here or marked read. */
+  isArchive: boolean;
+  /** The archive was opened from the topics, not from the list. */
+  fromTopics: boolean;
+  otherCount: number;
+  onSwitch: () => void;
+  onMoveMessage: (message: ConversationMessage, toArchive: boolean) => void;
+  onMoveTopic: (key: string, label: string, toArchive: boolean) => void;
+}
+
+function Feed(props: FeedProps) {
+  const { conversation, isArchive, fromTopics, otherCount, ownNames, onePane, onClose, onMarkRead } = props;
+  const hidden = props.hidden || isArchive;
   const { messages, topics, topicOf, participants } = conversation;
   const readState = useSelector((state: RootState) => state.mail.readState);
   const now = useNow();
   const [topic, setTopic] = useState<string | null>(null);
-  const [composer, setComposer] = useState<{ id: number; plan: ComposePlan } | null>(null);
+  const [composer, setComposer] = useState<{ id: number; plan: ComposePlan; startWith: StartWith } | null>(null);
 
   // The window grows upwards; newer messages always show.
   const [since, setSince] = useState(() => messages[Math.max(0, messages.length - FEED_PAGE)]?.createdAt ?? 0);
@@ -241,8 +378,15 @@ function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
   );
   /** Does something that takes the open composer away. */
   const leaving = (then: () => void) => (leaveComposer.current ? leaveComposer.current(then) : then());
-  const compose = (plan: ComposePlan | null) => {
-    if (plan) leaving(() => setComposer({ id: nextId.current++, plan }));
+  const compose = (plan: ComposePlan | null, startWith: StartWith = "text") => {
+    if (plan) leaving(() => setComposer({ id: nextId.current++, plan, startWith }));
+  };
+  const writeIn = (key: string | null) => compose(key === null ? planNewTopic(conversation, ownNames) : planReply(conversation, key, ownNames));
+  const moveTopicAway = (key: string, label: string) => {
+    const go = () => props.onMoveTopic(key, label, !isArchive);
+    // The composer goes with its topic, or with the whole conversation.
+    if (composer?.plan.topicKey === key || topics.length < 2) leaving(go);
+    else go();
   };
   const closeComposer = useCallback(() => setComposer(null), []);
 
@@ -260,7 +404,7 @@ function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
       },
       markUnread: message => latest.current.onMarkUnread(rowsOf(message)),
       archive: message => {
-        const archive = () => latest.current.onArchive(rowsOf(message));
+        const archive = () => latest.current.onMoveMessage(message, !latest.current.isArchive);
         // Without its last message the conversation goes, and the composer with it.
         if (latest.current.conversation.messages.length > 1) archive();
         else latest.current.leaving(archive);
@@ -277,7 +421,11 @@ function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
   // Until a mail to several people is decrypted, they are a guess from its copies, and
   // one of those may have been a Bcc.
   const waiting = !conversation.resolved;
-  const subtitle = isGroup ? `${participants.length + 1} people, with you` : `${messages.length} message${messages.length === 1 ? "" : "s"}`;
+  const reply = isArchive ? null : planReply(conversation, shownTopic, ownNames);
+  // One topic needs no picking.
+  const actsOn = shownTopic === null ? (topics.length === 1 && !locked ? topics[0] : null) : topics.find(item => item.key === shownTopic);
+  const moveLabel = actsOn && `${isArchive ? "Move topic back" : "Archive topic"}: ${actsOn.label}`;
+  const subtitle = isArchive ? "Archived messages" : isGroup ? `${participants.length + 1} people, with you` : `${messages.length} message${messages.length === 1 ? "" : "s"}`;
 
   return (
     <>
@@ -294,17 +442,38 @@ function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
             </Box>
           </Box>
         }
-        onBack={onePane ? () => leaving(onClose) : undefined}
-        backLabel="Back to conversations"
-        actions={onePane ? undefined : <CloseButton onClose={() => leaving(onClose)} />}
+        onBack={onePane ? () => leaving(fromTopics ? props.onSwitch : onClose) : undefined}
+        backLabel={fromTopics ? "Back to topics" : "Back to conversations"}
+        actions={
+          <>
+            {actsOn && moveLabel && (
+              <IconButton onClick={() => moveTopicAway(actsOn.key, actsOn.label)} aria-label={moveLabel} title={moveLabel} sx={{ minWidth: 44, minHeight: 44 }}>
+                {isArchive ? <UnarchiveOutlinedIcon /> : <ArchiveOutlinedIcon />}
+              </IconButton>
+            )}
+            {!onePane && <CloseButton onClose={() => leaving(onClose)} />}
+          </>
+        }
       />
-      {topics.length > 0 && <TopicBar conversation={conversation} active={shownTopic} more={locked} onPick={setTopic} />}
+      <TopicBar
+        conversation={conversation}
+        active={shownTopic}
+        more={locked}
+        isArchive={isArchive}
+        otherCount={otherCount}
+        onPick={setTopic}
+        onSwitch={() => leaving(props.onSwitch)}
+        backInHeader={onePane && fromTopics}
+        onMove={moveTopicAway}
+        onNewTopic={waiting ? null : () => writeIn(null)}
+      />
 
       <Box sx={{ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <Box
           ref={scrollerRef}
           onScroll={onScroll}
           role="region"
+          data-conversation-focus=""
           aria-label={`Messages with ${spokenConversation(participants)}`}
           tabIndex={0}
           sx={theme => ({
@@ -337,6 +506,8 @@ function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
                 const newDay = !previous || dayKey(previous.createdAt) !== dayKey(message.createdAt);
                 const key = topicOf.get(message.key);
                 const label = key === undefined ? undefined : topics.find(item => item.key === key)?.label;
+                // Named where the topic changes, not on every message.
+                const showsTopic = shownTopic === null && topics.length > 1 && (newDay || topicOf.get(previous.key) !== key);
                 return (
                   <Fragment key={message.key}>
                     {newDay && (
@@ -364,8 +535,8 @@ function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
                     <MessageBubble
                       message={message}
                       topicKey={key}
-                      topicLabel={label}
-                      topicActive={shownTopic !== null}
+                      topicLabel={showsTopic ? label : undefined}
+                      isArchive={isArchive}
                       unread={isUnread(message, readState)}
                       startsRun={newDay || previous.publisher !== message.publisher}
                       isGroup={isGroup}
@@ -400,14 +571,32 @@ function Feed(props: ConversationFeedProps & { conversation: Conversation }) {
         )}
       </Box>
 
-      {composer ? (
-        <OpenComposer key={composer.id} plan={composer.plan} ownNames={ownNames} onClose={closeComposer} onLeaveChange={setLeaveComposer} />
+      {isArchive ? (
+        actsOn && (
+          <Box sx={theme => ({ display: "flex", justifyContent: "center", flexShrink: 0, p: 1, pb: "calc(env(safe-area-inset-bottom, 0px) + 8px)", borderTop: `1px solid ${theme.palette.divider}` })}>
+            <Button variant="outlined" startIcon={<UnarchiveOutlinedIcon />} onClick={() => moveTopicAway(actsOn.key, actsOn.label)} sx={{ minHeight: 44, borderRadius: 999, px: 2.5, textTransform: "none", fontWeight: 600 }}>
+              Move topic back
+            </Button>
+          </Box>
+        )
+      ) : composer ? (
+        <OpenComposer
+          key={composer.id}
+          plan={composer.plan}
+          startWith={composer.startWith}
+          onePane={onePane}
+          topics={topics}
+          shownTopic={shownTopic}
+          onPickTopic={writeIn}
+          ownNames={ownNames}
+          onClose={closeComposer}
+          onLeaveChange={setLeaveComposer}
+        />
       ) : (
         <ComposerBar
-          reply={planReply(conversation, shownTopic, ownNames)}
-          waiting={waiting}
-          onReply={() => compose(planReply(conversation, shownTopic, ownNames))}
-          onNewTopic={() => compose(planNewTopic(conversation, ownNames))}
+          label={waiting || !reply ? "Message" : `Message in ${reply.label}`}
+          waiting={waiting || !reply}
+          onStart={startWith => compose(reply, startWith)}
         />
       )}
     </>

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
@@ -18,8 +19,9 @@ import { NewMessage } from '../NewMessage'
 import { seedBody } from './bodyStore'
 import { ConversationFeed } from './ConversationFeed'
 import { ConversationList } from './ConversationList'
-import { getConversationState, resetConversations, setConversationState } from './conversationStore'
-import type { OpenConversation } from './openConversation'
+import { getConversationState, resetConversations, setConversationState, type ConversationState } from './conversationStore'
+import { applyMoves, MoveToast } from './moves'
+import { resolveArchived, resolveOpen, type OpenConversation } from './openConversation'
 
 const OWN = ['me', 'shop']
 const address = 'QmeAddress'
@@ -31,7 +33,7 @@ interface Fixture { from: string; to: string[]; cc?: string[]; at: number; subje
 let rows: Array<{ user: string; id: string; createdAt: number }>
 const bodies = new Map<string, any>()
 
-function setUp(mails: Fixture[]) {
+function setUp(mails: Fixture[], archived: string[] = [], state: Partial<ConversationState> = {}) {
   bodies.clear()
   rows = mails.map(m => ({ user: m.from, id: id(OWN.includes(m.from) ? m.to[0] : [...m.to, ...(m.cc ?? [])].find(name => OWN.includes(name)) ?? 'me', m.send), createdAt: m.at }))
   mails.forEach((m, i) => {
@@ -49,8 +51,9 @@ function setUp(mails: Fixture[]) {
     sentRows: rows.filter(r => OWN.includes(r.user)),
     ownNames: new Set(OWN),
     bodyOf: r => (bodies.has(r.id) ? { status: 'loaded', message: bodies.get(r.id) } : undefined),
+    isArchived: identifier => archived.some(send => identifier.endsWith(`_${send}`)),
   })
-  setConversationState({ index, ready: true, sentStatus: 'ready' })
+  setConversationState({ index, ready: true, sentStatus: 'ready', ...state })
 }
 
 // jsdom measures no text, and the editor asks when it gets the focus.
@@ -65,14 +68,14 @@ const wrap = (node: React.ReactNode) => (
 )
 
 const feedProps = () => ({
-  onComposerChange: vi.fn(), ownNames: OWN, onePane: false, hidden: false, onClose: vi.fn(), onMarkRead: vi.fn(), onMarkUnread: vi.fn(), onArchive: vi.fn(), onForward: vi.fn(), onOpenFull: vi.fn(), onNewestReceived: vi.fn(),
+  onComposerChange: vi.fn(), ownNames: OWN, onePane: false, hidden: false, onClose: vi.fn(), onMarkRead: vi.fn(), onMarkUnread: vi.fn(), onArchive: vi.fn(), onUnarchive: vi.fn(), onForward: vi.fn(), onOpenFull: vi.fn(), onNewestReceived: vi.fn(),
 })
 const opened = (...people: string[]): OpenConversation => ({ token: 1, key: conversationKey(people), message: null, marked: new Set() })
 const renderFeed = (open: OpenConversation, overrides = {}) => {
   const props = { ...feedProps(), ...overrides }
-  return { props, ...render(wrap(<ConversationFeed open={open} {...props} />)) }
+  return { props, ...render(wrap(<><ConversationFeed open={open} {...props} /><MoveToast /></>)) }
 }
-const listProps = () => ({ ownNames: OWN, openConversation: null, onOpen: vi.fn(), status: 'ready' as const, onRetry: vi.fn(), emptyHint: 'hint', onCompose: vi.fn() })
+const listProps = () => ({ ownNames: OWN, openConversation: null, onOpen: vi.fn(), showArchive: false, onShowArchive: vi.fn(), status: 'ready' as const, onRetry: vi.fn(), emptyHint: 'hint', onCompose: vi.fn() })
 const bubbles = () => screen.getAllByRole('article').map(node => node.textContent || '')
 
 beforeEach(() => {
@@ -168,7 +171,7 @@ describe('the open conversation', () => {
     expect(texts[2]).toContain('Trip plan')
     const feed = within(screen.getByRole('region', { name: 'Messages with alice' }))
     expect(feed.getAllByRole('heading', { level: 2 })).toHaveLength(2)
-    expect(within(screen.getByRole('group', { name: 'Topics' })).getAllByRole('button').map(chip => chip.textContent)).toEqual(['All · 3', 'Trip · 1', 'Lunch · 2'])
+    expect(within(screen.getByRole('group', { name: 'Topics' })).getAllByRole('button').map(chip => chip.textContent)).toEqual(['New topic', 'All · 3', 'Trip · 1', 'Lunch · 2'])
   })
 
   it('filters by topic and back', () => {
@@ -178,7 +181,7 @@ describe('the open conversation', () => {
     fireEvent.click(chip(/^Lunch/))
     expect(bubbles()).toHaveLength(2)
     expect(chip(/^Lunch/).getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByRole('button', { name: 'Reply in Lunch' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Message in Lunch' })).toBeTruthy()
     fireEvent.click(chip(/^All/))
     expect(bubbles()).toHaveLength(3)
   })
@@ -270,7 +273,7 @@ const writeAndSend = async (container: HTMLElement, sendLabel: string, subject?:
   act(() => {
     ;(Quill.find(editor) as Quill).insertText(0, 'My answer', 'user')
   })
-  if (subject !== undefined) fireEvent.change(screen.getByPlaceholderText('Subject'), { target: { value: subject } })
+  if (subject !== undefined) fireEvent.change(screen.getByPlaceholderText('Topic name'), { target: { value: subject } })
   const send = screen.getByRole('button', { name: sendLabel }) as HTMLButtonElement
   await waitFor(() => expect(send.disabled).toBe(false))
   fireEvent.click(send)
@@ -299,7 +302,7 @@ describe('sending from a conversation', () => {
       setUp(mails)
       const label = people.length > 1 ? 'Reply all' : 'Reply'
       const view = renderFeed(opened(...people))
-      fireEvent.click(screen.getByRole('button', { name: `Reply in ${mails[0].subject}` }))
+      fireEvent.click(screen.getByRole('button', { name: `Message in ${mails[0].subject}` }))
       const fromConversation = await writeAndSend(view.container, label)
       view.unmount()
 
@@ -332,7 +335,7 @@ describe('sending from a conversation', () => {
     mockQortalAction('PUBLISH_MULTIPLE_QDN_RESOURCES', () => new Promise(() => {}))
     setUp([{ from: 'me', to: ['alice'], at: start, subject: 'Question', send: 'q' }])
     const view = renderFeed(opened('alice'))
-    fireEvent.click(screen.getByRole('button', { name: 'Reply in Question' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Question' }))
     const request = await writeAndSend(view.container, 'Send Message')
     expect(comparable(request).resources[0].data64).toMatchObject({ subject: 'Re: Question', to: ['alice'], cc: [] })
   })
@@ -341,10 +344,10 @@ describe('sending from a conversation', () => {
     mockQortalAction('PUBLISH_MULTIPLE_QDN_RESOURCES', (request: any) => request.resources.map((r: any) => ({ identifier: r.identifier })))
     setUp([chat[0]])
     const view = renderFeed(opened('alice'))
-    fireEvent.click(screen.getByRole('button', { name: 'Reply in Lunch' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Lunch' }))
     await writeAndSend(view.container, 'Reply')
     await waitFor(() => expect(getConversationState().sentNow).toHaveLength(1))
-    expect(await screen.findByRole('button', { name: 'Reply in Lunch' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Message in Lunch' })).toBeTruthy()
   })
 
   it('answers a group from the name everyone can see, never the Bcc one', async () => {
@@ -357,7 +360,7 @@ describe('sending from a conversation', () => {
     })
     act(() => setConversationState({ index, ready: true, sentStatus: 'ready' }))
     const view = renderFeed(opened('alice', 'carol'))
-    fireEvent.click(screen.getByRole('button', { name: 'Reply in Plan' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Plan' }))
     const request = await writeAndSend(view.container, 'Reply all')
     expect(request.resources.map((r: any) => r.name)).toEqual(['me', 'me'])
     const plain = comparable(request).resources.map((r: any) => r.data64)
@@ -371,7 +374,7 @@ describe('sending from a conversation', () => {
     mockQortalAction('GET_NAME_DATA', (request: any) => (request.name === 'carol' ? new Promise(() => {}) : answer(request)))
     setUp(group)
     const view = renderFeed(opened('alice', 'bob', 'carol'))
-    fireEvent.click(screen.getByRole('button', { name: 'Reply in Trip' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
     const editor = await waitFor(() => {
       const node = view.container.querySelector('.ql-container')
       if (!node) throw new Error('no editor yet')
@@ -387,7 +390,7 @@ describe('sending from a conversation', () => {
     expect(draft.ccPending).toEqual(['bob', 'carol'])
     resetNameCache()
     mockQortalAction('GET_NAME_DATA', answer)
-    fireEvent.click(screen.getByRole('button', { name: 'Reply in Trip' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
     await waitFor(() => expect(view.container.querySelector('.ql-editor')?.textContent).toContain('Typed early'))
     const request = await writeAndSend(view.container, 'Reply all')
     expect(comparable(request).resources[0].data64).toMatchObject({ to: ['alice'], cc: ['bob', 'carol'] })
@@ -399,7 +402,7 @@ describe('sending from a conversation', () => {
     mockQortalAction('GET_NAME_DATA', answer)
     setUp(group)
     const view = renderFeed(opened('alice', 'bob', 'carol'))
-    const reply = () => fireEvent.click(screen.getByRole('button', { name: 'Reply in Trip' }))
+    const reply = () => fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
     const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft' }))
     const storageKey = `qmail_compose_drafts_${address}`
     const stored = () => Object.entries(JSON.parse(localStorage.getItem(storageKey) || '{}')) as [string, any][]
@@ -443,7 +446,7 @@ describe('sending from a conversation', () => {
     setUp([chat[0]])
     const onArchive = vi.fn()
     const view = renderFeed(opened('alice'), { onArchive })
-    fireEvent.click(screen.getByRole('button', { name: 'Reply in Lunch' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Lunch' }))
     const input = await waitFor(() => {
       const node = view.container.querySelector('input[type=file]')
       if (!node) throw new Error('no composer yet')
@@ -505,7 +508,7 @@ describe('sending from a conversation', () => {
     setUp([chat[0]])
     const onClose = vi.fn()
     const view = renderFeed(opened('alice'), { onClose })
-    fireEvent.click(screen.getByRole('button', { name: 'Reply in Lunch' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Lunch' }))
     const input = await waitFor(() => {
       const node = view.container.querySelector('input[type=file]')
       if (!node) throw new Error('no composer yet')
@@ -528,6 +531,266 @@ describe('sending from a conversation', () => {
     })
     act(() => setConversationState({ index }))
     renderFeed(opened('alice', 'bob'))
-    expect((screen.getByRole('button', { name: 'New topic' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'New topic' }).getAttribute('aria-disabled')).toBe('true')
+    expect((screen.getByRole('button', { name: 'Message' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+describe('archiving topics', () => {
+  const topics = () => within(screen.getByRole('group', { name: 'Topics' }))
+  const names = (group: string) => within(screen.getByRole('group', { name: group })).getAllByRole('button').map(chip => chip.textContent)
+  const idsOf = (...sends: string[]) => sends.map(send => ({ id: rows.find(row => row.id.endsWith(`_${send}`))!.id }))
+
+  it('archives a topic whole, the own mail in it too, and Undo brings it back', async () => {
+    setUp(chat)
+    const { props } = renderFeed(opened('alice'))
+    expect(screen.queryByRole('button', { name: /^Archive topic/ })).toBeNull()
+    fireEvent.click(topics().getByRole('button', { name: /^Lunch/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive topic: Lunch' }))
+    expect(props.onArchive.mock.calls).toEqual([[idsOf('first', 'second')]])
+    act(() => setUp(chat, ['first', 'second']))
+    expect(bubbles()).toHaveLength(1)
+    expect(names('Topics')).toEqual(['New topic', 'All · 1', 'Trip · 1', 'Archived · 2'])
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    expect(props.onUnarchive.mock.calls).toEqual([[idsOf('first', 'second')]])
+  })
+
+  it('archives from the menu of a topic', async () => {
+    setUp(chat)
+    const { props } = renderFeed(opened('alice'))
+    fireEvent.contextMenu(topics().getByRole('button', { name: /^Trip/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive topic' }))
+    expect(props.onArchive.mock.calls).toEqual([[idsOf('third')]])
+  })
+
+  it('shows the archived topics apart, marks nothing read there, and moves them back', () => {
+    setUp(chat, ['first', 'second'])
+    const { props } = renderFeed(opened('alice'))
+    props.onMarkRead.mockClear()
+    fireEvent.click(topics().getByRole('button', { name: 'Archived · 2' }))
+    expect(names('Archived topics')).toEqual(['Back to topics', 'All · 2', 'Lunch · 2'])
+    expect(bubbles()).toHaveLength(2)
+    expect(props.onMarkRead).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /^Message/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Move topic back' }))
+    expect(props.onUnarchive.mock.calls).toEqual([[idsOf('first', 'second')]])
+    // The archive is empty now: the topics show again.
+    act(() => setUp(chat))
+    expect(names('Topics')).toEqual(['New topic', 'All · 3', 'Trip · 1', 'Lunch · 2'])
+  })
+
+  it('takes mail of the topic along that is decrypted later, but no newer mail', () => {
+    const mails: Fixture[] = [{ ...chat[0], at: start - DAY, send: 'old', locked: true }, chat[0], chat[2]]
+    setUp(mails)
+    const { props } = renderFeed(opened('alice'))
+    fireEvent.click(topics().getByRole('button', { name: /^Lunch/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive topic: Lunch' }))
+    const later: Fixture = { ...chat[0], at: Date.now() + DAY, send: 'new' }
+    act(() => {
+      setUp([{ ...mails[0], locked: false }, chat[0], chat[2], later], ['first'])
+      applyMoves(OWN, { archive: props.onArchive, unarchive: props.onUnarchive })
+    })
+    expect(props.onArchive.mock.calls).toEqual([[idsOf('first')], [idsOf('old')]])
+  })
+
+  it('offers the archive when everything in the conversation went there', async () => {
+    setUp([chat[0]])
+    renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive topic: Lunch' }))
+    act(() => setUp([chat[0]], ['first']))
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show archived' }))
+    expect(bubbles()).toHaveLength(1)
+  })
+
+  it('lists archived conversations apart, and opens their archive', () => {
+    setUp(chat, ['bobs'])
+    const props = listProps()
+    const Shown = () => {
+      const [on, setOn] = useState(false)
+      return <ConversationList {...props} showArchive={on} onShowArchive={setOn} />
+    }
+    render(wrap(<Shown />))
+    const list = (name: string) => within(screen.getByRole('list', { name })).getAllByRole('button')
+    expect(list('Conversations')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Archived · 1' }))
+    const [bob] = list('Archived conversations')
+    fireEvent.click(bob)
+    expect(props.onOpen.mock.calls[0]).toMatchObject([{ participants: ['bob'] }, true])
+    fireEvent.click(screen.getByRole('button', { name: 'Back to conversations' }))
+    expect(list('Conversations')).toHaveLength(1)
+  })
+})
+
+describe('moves that take a while', () => {
+  const locked: Fixture = { ...chat[0], at: start - DAY, send: 'old', locked: true }
+  const idOf = (send: string) => ({ id: rows.find(row => row.id.endsWith(`_${send}`))!.id })
+  const mover = () => ({ archive: vi.fn(), unarchive: vi.fn() })
+  const archiveLunch = (props: ReturnType<typeof feedProps>) => {
+    fireEvent.click(within(screen.getByRole('group', { name: 'Topics' })).getByRole('button', { name: /^Lunch/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive topic: Lunch' }))
+    expect(props.onArchive).toHaveBeenCalledTimes(1)
+  }
+
+  it('goes on after the conversation was closed', () => {
+    setUp([locked, chat[0], chat[2]])
+    const view = renderFeed(opened('alice'))
+    archiveLunch(view.props)
+    view.unmount()
+    setUp([{ ...locked, locked: false }, chat[0], chat[2]], ['first'])
+    const later = mover()
+    applyMoves(OWN, later)
+    expect(later.archive.mock.calls).toEqual([[[idOf('old')]]])
+    expect(getConversationState().moves.size).toBe(0)
+  })
+
+  it('leaves alone what the user moved back meanwhile', () => {
+    setUp([locked, chat[0], chat[2]])
+    const { props } = renderFeed(opened('alice'))
+    archiveLunch(props)
+    act(() => setUp([locked, chat[0], chat[2]], []))
+    const later = mover()
+    applyMoves(OWN, later)
+    expect(later.archive).not.toHaveBeenCalled()
+    expect(getConversationState().moves.size).toBe(1)
+  })
+
+  it('takes the own mail along that loads later, with one entry each', () => {
+    const own: Fixture = { from: 'me', to: ['alice'], at: start + 60_000, subject: 'Re: Lunch', send: 'second' }
+    setUp([chat[0]], [], { sentStatus: 'loading' })
+    const { props } = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive topic: Lunch' }))
+    expect(props.onArchive).toHaveBeenCalledTimes(1)
+    act(() => setUp([chat[0]], ['first'], { sentStatus: 'loading' }))
+    applyMoves(OWN, mover())
+    act(() => setUp([chat[0], own], ['first']))
+    const later = mover()
+    act(() => applyMoves(OWN, later))
+    expect(later.archive.mock.calls).toEqual([[[idOf('second')]]])
+  })
+
+  it('stays on the topics once the archive ran empty, with the composer open', async () => {
+    setUp(chat, ['first', 'second'])
+    renderFeed({ ...opened('alice'), archived: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Move topic back' }))
+    act(() => setUp(chat))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Reply in Trip' })).toBeTruthy())
+    act(() => setUp(chat, ['first']))
+    expect(screen.getByRole('region', { name: 'Reply in Trip' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Topics' })).toBeTruthy()
+  })
+
+  it('never mixes the archive of one conversation with the topics of another', () => {
+    const group: Fixture = { from: 'alice', to: ['me'], cc: ['bob'], at: start + 2 * DAY, subject: 'Party', send: 'party', locked: true }
+    setUp([chat[0], group])
+    const open: OpenConversation = { ...opened('alice'), message: { user: 'alice', id: rows[1].id } }
+    expect(resolveOpen(open, getConversationState().index)?.participants).toEqual(['alice'])
+    setUp([chat[0], { ...group, locked: false }], ['party'])
+    expect(resolveOpen(open, getConversationState().index)?.participants).toEqual(['alice'])
+    expect(resolveArchived(open, getConversationState().index)).toBeNull()
+  })
+})
+
+describe('the slim composer', () => {
+  const editorOf = (container: HTMLElement) =>
+    waitFor(() => {
+      const node = container.querySelector('.ql-container')
+      if (!node) throw new Error('no editor yet')
+      return node as HTMLElement
+    })
+  const toolbar = (container: HTMLElement) => container.querySelector<HTMLElement>('.qmail-toolbar')!
+
+  it('keeps formatting behind Aa', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    await editorOf(view.container)
+    expect(toolbar(view.container).hidden).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Formatting' }))
+    expect(toolbar(view.container).hidden).toBe(false)
+  })
+
+  it('opens with formatting from Aa, and with the file picker from the paperclip', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Formatting' }))
+    await editorOf(view.container)
+    expect(toolbar(view.container).hidden).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft' }))
+    const picker = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Attach files' }))
+    await editorOf(view.container)
+    await waitFor(() => expect(picker).toHaveBeenCalledTimes(1))
+    picker.mockRestore()
+  })
+
+  it('moves to another topic from its own menu and keeps the text as a draft', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    const editor = await editorOf(view.container)
+    act(() => void (Quill.find(editor) as Quill).insertText(0, 'About the trip', 'user'))
+    fireEvent.click(screen.getByRole('button', { name: 'Trip. Write in another topic' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Lunch' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Reply in Lunch' })).toBeTruthy())
+    expect(view.container.querySelector('.ql-editor')?.textContent).toBe('')
+    expect(localStorage.getItem(`qmail_compose_drafts_${address}`)).toContain('About the trip')
+  })
+
+  it('ignores the topic that is ticked already', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    const editor = await editorOf(view.container)
+    act(() => void (Quill.find(editor) as Quill).insertText(0, 'Half a sentence', 'user'))
+    fireEvent.click(screen.getByRole('button', { name: 'Trip. Write in another topic' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Trip' }))
+    expect(view.container.querySelector('.ql-editor')?.textContent).toBe('Half a sentence')
+  })
+
+  it('keeps a pasted picture when another topic is picked above', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    const editor = await editorOf(view.container)
+    act(() => void (Quill.find(editor) as Quill).insertEmbed(0, 'image', 'data:image/png;base64,AAAA', 'user'))
+    fireEvent.click(within(screen.getByRole('group', { name: 'Topics' })).getByRole('button', { name: /^Lunch/ }))
+    expect(screen.getByRole('region', { name: 'Reply in Trip' })).toBeTruthy()
+    expect(view.container.querySelector('.ql-editor img')).toBeTruthy()
+  })
+
+  it('goes full screen and back with the text and the cursor in place', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    const editor = await editorOf(view.container)
+    const quill = Quill.find(editor) as Quill
+    act(() => {
+      quill.insertText(0, 'A longer story', 'user')
+      quill.setSelection(8, 0)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Write in full screen' }))
+    const root = view.container.querySelector<HTMLElement>('.ql-editor')!
+    expect(quill.root).toBe(root)
+    expect([root.textContent, quill.getSelection()?.index]).toEqual(['A longer story', 8])
+    fireEvent.keyDown(root, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: 'Write in full screen' })).toBeTruthy()
+    expect([root.textContent, quill.getSelection()?.index]).toEqual(['A longer story', 8])
+  })
+
+  it('follows the topic picked above only while it is empty', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    const pick = (name: RegExp) => fireEvent.click(within(screen.getByRole('group', { name: 'Topics' })).getByRole('button', { name }))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    await editorOf(view.container)
+    pick(/^Lunch/)
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Reply in Lunch' })).toBeTruthy())
+    const editor = await editorOf(view.container)
+    act(() => void (Quill.find(editor) as Quill).insertText(0, 'Yes', 'user'))
+    pick(/^Trip/)
+    expect(screen.getByRole('region', { name: 'Reply in Lunch' })).toBeTruthy()
+    expect(view.container.querySelector('.ql-editor')?.textContent).toBe('Yes')
   })
 })

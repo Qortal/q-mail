@@ -21,7 +21,14 @@ export interface UndoToast {
 
 export const UNDO_TOAST_MS = 6000;
 
-export function UndoSnackbar({ toast, onDone }: { toast: UndoToast | null; onDone: () => void }) {
+interface UndoSnackbarProps {
+  toast: UndoToast | null;
+  onDone: () => void;
+  /** Room to leave below it, in px: for something there that stays in use. */
+  bottom?: number;
+}
+
+export function UndoSnackbar({ toast, onDone, bottom }: UndoSnackbarProps) {
   const close = (undo: boolean) => {
     const current = toast;
     const focusInside = Boolean(
@@ -35,6 +42,7 @@ export function UndoSnackbar({ toast, onDone }: { toast: UndoToast | null; onDon
     <Snackbar
       key={toast?.key}
       open={Boolean(toast)}
+      sx={bottom === undefined ? undefined : { bottom: { xs: bottom, sm: bottom } }}
       autoHideDuration={UNDO_TOAST_MS}
       onClose={(_, reason) => {
         if (reason !== 'clickaway') close(false);

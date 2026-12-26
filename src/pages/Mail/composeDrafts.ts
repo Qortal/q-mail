@@ -380,9 +380,14 @@ const sameNameSet = (chips: { name: string }[], names: string[]): boolean => {
  * filled in by itself (the footer or forward header, the Re:/Fwd:
  * subject, Reply all's Cc names) does not count.
  */
+/** A pasted picture is something to lose, also without a word next to it. */
+const mediaIn = (html: string): number => (html.match(/<(?:img|video|iframe)\b/gi) || []).length;
+
 export function hasComposerContent(input: ComposerContentInput): boolean {
   const subjectChanged = Boolean(input.subject.trim()) && input.subject !== input.initialSubject;
-  const bodyChanged = input.value !== input.initialValue && Boolean(input.textOf(input.value).trim());
+  const bodyChanged =
+    input.value !== input.initialValue &&
+    (Boolean(input.textOf(input.value).trim()) || mediaIn(input.value) > mediaIn(input.initialValue));
   const ccChanged = input.ccNames.length > 0 && !sameNameSet(input.ccNames, input.initialCcNames);
   return Boolean(
     subjectChanged ||

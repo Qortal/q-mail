@@ -251,6 +251,12 @@ describe('hasComposerContent (what makes a draft and a Discard warning)', () => 
     expect(hasComposerContent({ ...opened, attachmentCount: 1 })).toBe(true)
   })
 
+  it('a pasted picture is content without any text, one that was there already is not', () => {
+    const picture = '<p><img src="data:image/png;base64,AAAA"></p>'
+    expect(hasComposerContent({ ...opened, value: picture, initialValue: '<p><br></p>' })).toBe(true)
+    expect(hasComposerContent({ ...opened, value: `${picture}<p><br></p>`, initialValue: picture })).toBe(false)
+  })
+
   it('an emptied body or a cleared subject is nothing to keep', () => {
     expect(hasComposerContent({ ...opened, value: '<p><br></p>' })).toBe(false)
     expect(hasComposerContent({ ...opened, subject: '  ' })).toBe(false)

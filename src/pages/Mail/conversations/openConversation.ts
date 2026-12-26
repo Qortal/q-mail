@@ -18,12 +18,35 @@ export interface OpenConversation {
    * reader and comes back.
    */
   marked: Set<string>;
+  /** Opens on what is archived of it. */
+  archived?: boolean;
+  /** Its key once `message` is decrypted: from then on it stays this one. */
+  settled?: string;
 }
 
-export function resolveOpen(open: OpenConversation | null, index: ConversationIndex): Conversation | null {
-  if (!open) return null;
-  const known = open.key === null ? undefined : index.byKey.get(open.key);
-  if (known) return known;
-  const moved = open.message && index.conversationOf.get(messageKey(open.message.user, open.message.id));
-  return (moved && index.byKey.get(moved)) || null;
+const isWaiting = (status: string | null | undefined) => !status || status === "loading" || status === "retrying";
+
+/** One conversation for both halves, live and archived. */
+function keyOf(open: OpenConversation, index: ConversationIndex): string | null {
+  const known = (key: string | null | undefined): key is string => typeof key === "string" && (index.byKey.has(key) || index.archivedByKey.has(key));
+  if (known(open.settled)) return open.settled;
+  const half = open.archived ? index.archivedByKey : index.byKey;
+  const message = open.message && messageKey(open.message.user, open.message.id);
+  const moved = message ? index.conversationOf.get(message) : undefined;
+  const key = open.key !== null && half.has(open.key) ? open.key : known(moved) ? moved : known(open.key) ? open.key : null;
+  if (key === null) return null;
+  const messages = [index.byKey, index.archivedByKey].flatMap(part => part.get(key)?.messages || []);
+  if (!messages.some(item => item.key === message && isWaiting(item.status))) open.settled = key;
+  return key;
 }
+
+const resolve = (open: OpenConversation | null, index: ConversationIndex, half: ConversationIndex["byKey"]): Conversation | null => {
+  const key = open && keyOf(open, index);
+  return (key !== null && half.get(key)) || null;
+};
+
+export const resolveOpen = (open: OpenConversation | null, index: ConversationIndex): Conversation | null => resolve(open, index, index.byKey);
+
+/** What is archived of the open conversation. */
+export const resolveArchived = (open: OpenConversation | null, index: ConversationIndex): Conversation | null =>
+  resolve(open, index, index.archivedByKey);

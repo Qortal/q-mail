@@ -23,6 +23,8 @@ interface TextEditorProps {
    * every other file silently. Pasted images stay inline, as in Q-Mail.
    */
   onDropFiles?: (files: File[]) => void
+  /** Off: the formatting bar waits, hidden, until it is asked for. */
+  showToolbar?: boolean
 }
 
 /**
@@ -44,6 +46,7 @@ export const TextEditor = ({
   autoFocus = false,
   focusToken = null,
   onDropFiles,
+  showToolbar = true,
 }: TextEditorProps) => {
   const quillRef = useRef<ReactQuill | null>(null);
   const reactId = useId();
@@ -159,7 +162,7 @@ export const TextEditor = ({
           Drop to attach
         </div>
       )}
-      <div id={toolbarId} className="qmail-toolbar">
+      <div id={toolbarId} className="qmail-toolbar" hidden={!showToolbar}>
         <div className="qmail-toolbar-row">
           <span className="ql-formats">
             {control("ql-bold", "Bold")}

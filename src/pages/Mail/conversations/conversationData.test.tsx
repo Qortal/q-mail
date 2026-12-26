@@ -179,11 +179,12 @@ describe('mail sent just now', () => {
 
 const own = ['me']
 const NONE: any = {}
+const ignore = () => undefined
 function renderSync({ inbox = [], sent, opened = NONE }: { inbox?: any[]; sent?: any[]; opened?: any }) {
   if (sent) publishMailIndex(sentIndexKey(own), sent)
   return render(
     <Provider store={store}>
-      <ConversationSync address={address} inboxRows={inbox} ownNames={own} sentNames={own} openedMessages={opened} />
+      <ConversationSync address={address} archived={{}} onArchive={ignore} onUnarchive={ignore} inboxRows={inbox} ownNames={own} sentNames={own} openedMessages={opened} />
     </Provider>
   )
 }
@@ -195,7 +196,7 @@ describe('the sync', () => {
     expect(names()).toEqual([['alice']])
     view.rerender(
       <Provider store={store}>
-        <ConversationSync address="Qother" inboxRows={[]} ownNames={['them']} sentNames={['them']} openedMessages={NONE} />
+        <ConversationSync address="Qother" archived={{}} onArchive={ignore} onUnarchive={ignore} inboxRows={[]} ownNames={['them']} sentNames={['them']} openedMessages={NONE} />
       </Provider>
     )
     await flush()
