@@ -2,7 +2,7 @@
  * Reply on a thread post: its quote reaches the composer, also when the
  * thread has a stored draft, and a quote nobody answered is not a draft.
  */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import Quill from 'quill'
@@ -102,6 +102,30 @@ describe('Reply in a group thread', () => {
     reply()
     await screen.findByText('Post Message')
     await waitFor(() => expect(text().trim()).toBe('Notes for later'))
+  })
+})
+
+describe('a post the browser has no room for', () => {
+  it('is not closed without asking', async () => {
+    mount()
+    reply()
+    await screen.findByText('Post Message')
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    try {
+      act(() => void editor().insertText(0, 'A long story', 'user'))
+      const close = () => fireEvent.click(screen.getByText('Post Message').parentElement!.querySelector('img')!)
+      close()
+      fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }))
+      expect(text()).toContain('A long story')
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep editing' })).toBeNull())
+      close()
+      fireEvent.click(await screen.findByRole('button', { name: 'Close anyway' }))
+      await waitFor(() => expect(screen.queryByText('Post Message')).toBeNull())
+    } finally {
+      full.mockRestore()
+    }
   })
 })
 

@@ -266,10 +266,24 @@ export function writeComposeDrafts(address: string, drafts: Record<string, Store
   return stored;
 }
 
-/** False when it could not be stored. */
-export function saveComposeDraft(address: string, key: string, draft: StoredComposeDraft): boolean {
+/** Asked before a message closes that could not be stored (useConfirmationModal). */
+export const TOO_BIG_QUESTION = {
+  title: "Close without keeping this message?",
+  message:
+    "It can't be kept as a draft: there is no room for it on this device, usually because of large pictures in the text. Attach those as files instead, or send the message now.",
+  confirmLabel: "Close anyway",
+  cancelLabel: "Keep editing",
+  destructive: true,
+};
+
+/**
+ * False when it could not be stored. `movedFrom` is its key so far, given up
+ * in the same write: a large draft may not fit twice.
+ */
+export function saveComposeDraft(address: string, key: string, draft: StoredComposeDraft, movedFrom?: string | null): boolean {
   if (!address || !key) return false;
   const drafts = readComposeDrafts(address);
+  if (movedFrom) delete drafts[movedFrom];
   drafts[key] = draft;
   return writeComposeDrafts(address, drafts);
 }

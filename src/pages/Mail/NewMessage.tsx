@@ -112,6 +112,7 @@ import {
   isDraftKeyFor,
   readComposeDrafts,
   saveComposeDraft,
+  TOO_BIG_QUESTION,
   type StoredComposeDraft,
 } from "./composeDrafts";
 import {
@@ -581,14 +582,7 @@ export const NewMessage = ({
     });
 
   const { Modal: TooBigModal, showModal: showTooBigModal } =
-    useConfirmationModal({
-      title: "Close without keeping this message?",
-      message:
-        "It can't be kept as a draft: there is no room for it on this device, usually because of large pictures in the text. Attach those as files instead, or send the message now.",
-      confirmLabel: "Close anyway",
-      cancelLabel: "Keep editing",
-      destructive: true,
-    });
+    useConfirmationModal(TOO_BIG_QUESTION);
   const draftFailedRef = useRef(false);
 
   const fromOptions = useMemo(() => {
@@ -1094,6 +1088,11 @@ export const NewMessage = ({
       setCcMissing(storedDraft.ccPending ?? []);
       setDraftCcPending(storedDraft.ccPending ?? []);
       setDraftSavedAt(storedDraft.updatedAt || null);
+      const fromEnd = footerLengthIn(
+        fields.value,
+        footerBlockFor(readMailFooter(user?.address), storedDraft.fromName, storedDraft.replyTo ? "reply" : "new")
+      );
+      setDraftCursor(previous => ({ loaded: previous.loaded + 1, fromEnd }));
       window.setTimeout(() => {
         pendingDraftRef.current = null;
         isHydratingDraftRef.current = false;
@@ -1647,11 +1646,10 @@ export const NewMessage = ({
         : readComposeDrafts(user.address)[activeDraftKey]
         ? extraDraftKey(activeDraftKey, uid())
         : activeDraftKey;
-    if (!saveComposeDraft(user.address, saveKey, draft)) {
+    if (!saveComposeDraft(user.address, saveKey, draft, ownKey)) {
       setDraftSavedAt(null);
       return false;
     }
-    if (ownKey && ownKey !== saveKey) deleteComposeDraft(user.address, ownKey);
     ownDraftKeyRef.current = saveKey;
     storedContentRef.current = {
       toName: toNameValue,

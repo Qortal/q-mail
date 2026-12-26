@@ -36,7 +36,9 @@ import { composeItemsFromFiles, withinSizeLimit } from "./composeFiles";
 import { AttachDropZone } from "./AttachDropZone";
 import { CreateThreadIcon } from "../../assets/svgs/CreateThreadIcon";
 import { MultiplePublish } from "../../components/common/MultiplePublish/MultiplePublish";
+import useConfirmationModal from "../../hooks/useConfirmModal";
 import {
+  TOO_BIG_QUESTION,
   createComposeDraftId,
   deleteComposeDraft,
   isOnlyQuote,
@@ -114,21 +116,20 @@ export const NewThread = ({
     }, 0);
   }, [draftKey, isMessage, isOpen, user?.address]);
 
-  useEffect(() => {
-    if (!isOpen || !draftKey || !user?.address || isHydratingDraftRef.current) return;
-    const address = user.address;
-    if (attachments.length) answerStartedRef.current = true;
-    if (replyQuoteRef.current && !answerStartedRef.current) return;
-    const timeout = window.setTimeout(() => {
-      const hasText = Boolean(value.replace(/<[^>]*>/g, "").trim() || threadTitle.trim());
+  /** False when the post could not be stored: it is too big, or storage is blocked. */
+  const saveDraft = useCallback((): boolean => {
+      if (!isOpen || !draftKey || !user?.address || isHydratingDraftRef.current) return true;
+      const address = user.address;
+      if (replyQuoteRef.current && !answerStartedRef.current) return true;
+      const hasText = Boolean(value.replace(/<[^>]*>/g, "").trim() || /<img\b/i.test(value) || threadTitle.trim());
       if (!hasText || (!attachments.length && isOnlyQuote(value, replyQuoteRef.current))) {
         deleteComposeDraft(address, draftKey);
         setDraftSavedAt(null);
-        return;
+        return true;
       }
       const updatedAt = Date.now();
       const fromName = user?.name || "";
-      if (!fromName) return;
+      if (!fromName) return true;
       const draft: StoredComposeDraft = {
         draftId: createComposeDraftId(fromName, groupName, updatedAt),
         fromName,
@@ -154,9 +155,9 @@ export const NewThread = ({
           type: item?.file?.type || null,
         }));
       }
-      setDraftSavedAt(saveComposeDraft(address, draftKey, draft) ? updatedAt : null);
-    }, 350);
-    return () => window.clearTimeout(timeout);
+      const stored = saveComposeDraft(address, draftKey, draft);
+      setDraftSavedAt(stored ? updatedAt : null);
+      return stored;
   }, [
     attachments,
     currentThread?.threadData?.title,
@@ -171,6 +172,20 @@ export const NewThread = ({
     user?.name,
     value,
   ]);
+
+  useEffect(() => {
+    if (!isOpen || !draftKey || !user?.address || isHydratingDraftRef.current) return;
+    if (attachments.length) answerStartedRef.current = true;
+    const timeout = window.setTimeout(saveDraft, 350);
+    return () => window.clearTimeout(timeout);
+  }, [attachments.length, draftKey, isOpen, saveDraft, user?.address]);
+
+  const { Modal: TooBigModal, showModal: showTooBigModal } = useConfirmationModal(TOO_BIG_QUESTION);
+  /** The X, Escape or a click beside it: asks when no draft keeps the text. */
+  const requestClose = async () => {
+    if (!saveDraft() && !(await showTooBigModal())) return;
+    closeModal();
+  };
 
   const discardDraft = () => {
     if (draftKey && user?.address) deleteComposeDraft(user.address, draftKey);
@@ -520,7 +535,7 @@ export const NewThread = ({
     >
       <ReusableModal
         open={isOpen}
-        onClose={closeModal}
+        onClose={() => void requestClose()}
         customStyles={
           isMobile
             ? {
@@ -564,7 +579,7 @@ export const NewThread = ({
           <NewMessageHeaderP>
             {isMessage ? "Post Message" : "New Thread"}
           </NewMessageHeaderP>
-          <CloseContainer onClick={closeModal}>
+          <CloseContainer onClick={() => void requestClose()}>
           <NewMessageCloseImg  src={ModalCloseSVG} />
           </CloseContainer>
         </InstanceListHeader>
@@ -742,6 +757,7 @@ export const NewThread = ({
         </InstanceFooter>
        
       </ReusableModal>
+      <TooBigModal />
       {isOpenMultiplePublish && (
         <MultiplePublish
           isOpen={isOpenMultiplePublish}
