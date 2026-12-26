@@ -197,6 +197,43 @@ describe('OverlayBackClose', () => {
       expect(pane).toBe(1)
     })
 
+    it('one that stays open takes every Back, and so does the question it asks', () => {
+      let show = () => {}
+      let ask: (open: boolean) => void = () => {}
+      let asked = 0
+      let left = 0
+      function Stays() {
+        const [open, setOpen] = useState(false)
+        const [question, setQuestion] = useState(false)
+        show = () => setOpen(true)
+        ask = setQuestion
+        navigateFn = useNavigate()
+        usePhoneBackClose({ enabled: true, activeKey: 'thread', onBack: () => { left += 1 } })
+        return (
+          <>
+            <OverlayBackClose open={open} onClose={() => { asked += 1; setQuestion(true) }} />
+            <OverlayBackClose open={question} onClose={() => setQuestion(false)} />
+          </>
+        )
+      }
+      render(
+        <MemoryRouter>
+          <Routes><Route path="*" element={<Stays />} /></Routes>
+        </MemoryRouter>
+      )
+      act(() => show())
+      back()
+      expect(asked).toBe(1)
+      back()
+      expect(asked).toBe(1)
+      back()
+      expect(asked).toBe(2)
+      act(() => ask(false))
+      back()
+      expect(asked).toBe(3)
+      expect(left).toBe(0)
+    })
+
     it('leaves no id behind when both go at once', () => {
       start()
       act(() => set({ a: false, b: false }))

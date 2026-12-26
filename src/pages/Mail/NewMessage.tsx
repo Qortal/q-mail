@@ -22,6 +22,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { OverlayBackClose } from "../../layout/OverlayBackClose";
 import { useLayoutMode } from "../../layout/useLayoutMode";
 import { SHORT_FRAME_MEDIA, useLandscapeFrame } from "../../utils/hubFrame";
 import ShortUniqueId from "short-unique-id";
@@ -484,6 +485,7 @@ export const NewMessage = ({
   // so it gets the compact one too.
   const landscapeFrame = useLandscapeFrame();
   const isMobile = useLayoutMode() === "phone" || landscapeFrame;
+  const [fromListOpen, setFromListOpen] = useState(false);
   const isHydratingDraftRef = useRef(false);
   // A clear, inline error for the current send attempt (next to the toast).
   const [composeError, setComposeError] = useState<{
@@ -2365,6 +2367,8 @@ export const NewMessage = ({
                   avatarFallback="none"
                 />
               ) : (
+              <>
+              <OverlayBackClose open={fromListOpen} onClose={() => setFromListOpen(false)} enabled={isMobile} />
               <TextField
                 select
                 value={fromName}
@@ -2390,6 +2394,9 @@ export const NewMessage = ({
                   select: {
                     disableUnderline: true,
                     labelId: "qmail-compose-from-label",
+                    open: fromListOpen,
+                    onOpen: () => setFromListOpen(true),
+                    onClose: () => setFromListOpen(false),
                     // The picture only for a name that has one: no letter, no gap.
                     renderValue: selected => {
                       const selectedName = String(selected ?? "");
@@ -2437,6 +2444,7 @@ export const NewMessage = ({
                   );
                 })}
               </TextField>
+              </>
               )}
             </NewMessageAliasContainer>
           </NewMessageInputRow>

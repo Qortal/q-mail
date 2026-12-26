@@ -10,10 +10,12 @@
  * entry with one without the id. Pane entries (`qmailSubPane`) are kept, so
  * the pane under the overlay stays open. Overlays can lie on top of each
  * other: each entry carries the id of the top one, and an overlay closed from
- * the UI hands the entry back to the one below. Renders nothing, and does nothing
+ * the UI hands the entry back to the one below. One that stays open after Back
+ * (it asks first, or can't be closed while it works) gets a new entry, so the
+ * next Back doesn't reach the pane either. Renders nothing, and does nothing
  * outside a router (tests, previews).
  */
-import { useCallback, useContext, useEffect, useId, useRef } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import {
   UNSAFE_NavigationContext,
   useInRouterContext,
@@ -90,6 +92,7 @@ function OverlayBackCloseInRouter({ open, onClose, enabled = true, swipeDirectio
   const onCloseRef = useRef(onClose);
   const locationRef = useRef(location);
   const pushed = useRef(false);
+  const [backs, setBacks] = useState(0);
   // Set once our own entry has been seen as the current location. Until
   // then a POP is not Back: an overlay that mounts open pushes its entry in
   // the same pass in which it still sees the previous one (often the app's
@@ -125,7 +128,7 @@ function OverlayBackCloseInRouter({ open, onClose, enabled = true, swipeDirectio
         navigate(path, { replace: true, state: handedBack((realLocation() ?? current).state, below) });
       }
     }
-  }, [active, id, navigate, realLocation]);
+  }, [active, backs, id, navigate, realLocation]);
 
   // Gone while open (the pane under it closed): leave no id behind.
   useEffect(
@@ -162,6 +165,7 @@ function OverlayBackCloseInRouter({ open, onClose, enabled = true, swipeDirectio
     sawOwnEntry.current = false;
     closeOverlay(id);
     onCloseRef.current();
+    setBacks((count) => count + 1);
   }, [location, navigationType, navigator, id]);
 
   return null;
