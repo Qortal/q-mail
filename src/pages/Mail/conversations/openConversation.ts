@@ -1,6 +1,12 @@
 import type { Conversation, ConversationIndex } from "../../../conversations/conversationIndex";
 import { messageKey } from "../../../conversations/messages";
 
+/** The topic showing alone, with a message of it: its key changes when the mail it answers turns out to be another topic. */
+export interface PickedTopic {
+  key: string;
+  message: string | undefined;
+}
+
 /** Which conversation is open. Mail.tsx keeps it. */
 export interface OpenConversation {
   /** New for each opening, so the feed starts fresh. */
@@ -20,6 +26,8 @@ export interface OpenConversation {
   marked: Set<string>;
   /** Opens on what is archived of it. */
   archived?: boolean;
+  /** Where the reader was when the full message was opened, to come back to. */
+  view?: { archived: boolean; topic: PickedTopic | null; since: number; pages: number; message: string; at: number };
   /** Its key once `message` is decrypted: from then on it stays this one. */
   settled?: string;
 }

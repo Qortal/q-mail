@@ -324,5 +324,14 @@ describe('SettingsPage Back to mail', () => {
     // One step back is the original mail entry, not Settings again.
     expect(pathname).toBe('/')
     expect(screen.queryByRole('heading', { name: 'Account' })).toBeNull()
+
+    // The same when a dialog in Settings left a second entry behind.
+    const open = { state: { backgroundLocation: { pathname: '/', search: '', hash: '' } } }
+    act(() => navigateTo!('/settings', open))
+    act(() => navigateTo!('/settings', open))
+    fireEvent.click(screen.getAllByRole('button', { name: /Back to mail/ })[0])
+    act(() => navigateTo!(-1))
+    expect(pathname).toBe('/')
+    expect(screen.queryByRole('heading', { name: 'Account' })).toBeNull()
   })
 })

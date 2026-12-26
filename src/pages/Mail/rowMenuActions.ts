@@ -12,6 +12,8 @@ export type RowMenuActionId =
   | "markUnread"
   | "archive"
   | "unarchive"
+  | "pin"
+  | "unpin"
   | "select"
   | "deselect"
   | "delete"

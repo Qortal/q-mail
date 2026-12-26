@@ -254,20 +254,38 @@ function notifyChanged(address: string): void {
   }
 }
 
-export function writeComposeDrafts(address: string, drafts: Record<string, StoredComposeDraft>): void {
+/** False when the browser did not store them (no room left, private mode): what was stored before is still there. */
+export function writeComposeDrafts(address: string, drafts: Record<string, StoredComposeDraft>): boolean {
+  let stored = true;
   try {
     localStorage.setItem(getComposeDraftsStorageKey(address), JSON.stringify(drafts));
   } catch {
-    // Ignore storage failures (quota, private mode).
+    stored = false;
   }
   notifyChanged(address);
+  return stored;
 }
 
-export function saveComposeDraft(address: string, key: string, draft: StoredComposeDraft): void {
-  if (!address || !key) return;
+/** Asked before a message closes that could not be stored (useConfirmationModal). */
+export const TOO_BIG_QUESTION = {
+  title: "Close without keeping this message?",
+  message:
+    "It can't be kept as a draft: there is no room for it on this device, usually because of large pictures in the text. Attach those as files instead, or send the message now.",
+  confirmLabel: "Close anyway",
+  cancelLabel: "Keep editing",
+  destructive: true,
+};
+
+/**
+ * False when it could not be stored. `movedFrom` is its key so far, given up
+ * in the same write: a large draft may not fit twice.
+ */
+export function saveComposeDraft(address: string, key: string, draft: StoredComposeDraft, movedFrom?: string | null): boolean {
+  if (!address || !key) return false;
   const drafts = readComposeDrafts(address);
+  if (movedFrom) delete drafts[movedFrom];
   drafts[key] = draft;
-  writeComposeDrafts(address, drafts);
+  return writeComposeDrafts(address, drafts);
 }
 
 /** Removes one draft. Returns true when something was deleted. */

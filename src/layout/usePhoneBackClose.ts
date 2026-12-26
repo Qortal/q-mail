@@ -13,13 +13,18 @@
  * - GO's Back pops that entry: the router reports a POP to an entry without
  *   the key while a pane is open, and `onBack` closes the pane;
  * - when the pane closes from the UI, the entry is replaced by one without
- *   the key, so nothing navigates backwards in the shared history.
+ *   the key, so nothing navigates backwards in the shared history;
+ * - a sheet or dialog closed with one of its own buttons leaves one more
+ *   entry with the pane's key on top (OverlayBackClose). Back from that one
+ *   only reaches the entry below, which has a key too: it closes the pane as
+ *   well, so the first press works.
  *
  * The URL never changes, so the router re-renders the same page.
  */
-import { useEffect, useRef } from 'react';
-import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { useContext, useEffect, useRef } from 'react';
+import { UNSAFE_NavigationContext, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { registerBackLayer } from './backStack';
+import { OVERLAY_STATE_KEY, openOverlayOf } from './OverlayBackClose';
 
 export const BACK_STATE_KEY = 'qmailSubPane';
 
@@ -38,6 +43,9 @@ export function subPaneOf(state: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
 }
 
+const hasOverlay = (state: unknown): boolean =>
+  Boolean(state && typeof state === 'object' && (state as Record<string, unknown>)[OVERLAY_STATE_KEY]);
+
 export function hasSubPaneEntry(state: unknown): boolean {
   return subPaneOf(state) !== null;
 }
@@ -53,6 +61,12 @@ export function usePhoneBackClose({ enabled, activeKey, onBack }: Options): void
   const location = useLocation();
   const navigate = useNavigate();
   const navigationType = useNavigationType();
+  // Under App's <Routes location> the type above is always POP. The router's
+  // history knows the last real one.
+  const { navigator } = useContext(UNSAFE_NavigationContext);
+  const lastAction = () => (navigator as { action?: string }).action ?? navigationType;
+  const lastActionRef = useRef(lastAction);
+  lastActionRef.current = lastAction;
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
   const activeKeyRef = useRef(activeKey);
@@ -61,16 +75,19 @@ export function usePhoneBackClose({ enabled, activeKey, onBack }: Options): void
   locationRef.current = location;
   // The entry seen last, so that enabling the hook on an old POP entry (a
   // window resized to phone width) is not taken as a Back press.
-  const seenKeyRef = useRef(location.key);
+  const seenRef = useRef(location);
 
   // Back (GO's hardware button, the browser's Back) pops the sub-pane entry.
   useEffect(() => {
-    const changed = location.key !== seenKeyRef.current;
-    seenKeyRef.current = location.key;
-    if (!enabled || !changed || navigationType !== 'POP') return;
-    if (activeKeyRef.current && subPaneOf(location.state) === null) {
+    const previous = seenRef.current;
+    seenRef.current = location;
+    if (!enabled || location.key === previous.key || navigationType !== 'POP' || !activeKeyRef.current) return;
+    if (subPaneOf(location.state) === null) {
       onBackRef.current();
+      return;
     }
+    // Back in an open sheet or dialog closes that only.
+    if (lastActionRef.current() === 'POP' && subPaneOf(previous.state) !== null && !hasOverlay(previous.state) && !openOverlayOf(location.state)) onBackRef.current();
   }, [enabled, location, navigationType]);
 
   // A swipe back closes the open sub-pane, as Back does (SwipeBack).
@@ -85,7 +102,15 @@ export function usePhoneBackClose({ enabled, activeKey, onBack }: Options): void
     const current = locationRef.current;
     const entryKey = subPaneOf(current.state);
     const path = current.pathname + current.search + current.hash;
-    const state = current.state && typeof current.state === 'object' ? (current.state as Record<string, unknown>) : {};
+    const state = current.state && typeof current.state === 'object' ? { ...(current.state as Record<string, unknown>) } : {};
+    // An overlay that came or went together with the pane has just put its id
+    // on the entry, or taken it off.
+    const real = (navigator as { location?: { state: unknown } }).location;
+    if (real) {
+      delete state[OVERLAY_STATE_KEY];
+      const overlay = openOverlayOf(real.state);
+      if (overlay) state[OVERLAY_STATE_KEY] = overlay;
+    }
     if (activeKey) {
       if (entryKey === activeKey) return;
       // A different sub-pane replaces the entry rather than stacking another.
@@ -93,7 +118,7 @@ export function usePhoneBackClose({ enabled, activeKey, onBack }: Options): void
       return;
     }
     if (entryKey !== null) {
-      navigate(path, { replace: true, state: withoutSubPane(current.state) });
+      navigate(path, { replace: true, state: withoutSubPane(state) });
     }
-  }, [activeKey, enabled, navigate]);
+  }, [activeKey, enabled, navigate, navigator]);
 }

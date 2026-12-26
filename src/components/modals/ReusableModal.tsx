@@ -1,5 +1,6 @@
 import React from 'react'
 import { Dialog } from '@mui/material'
+import { OverlayBackClose } from '../../layout/OverlayBackClose'
 import { useLayoutMode } from '../../layout/useLayoutMode'
 
 interface MyModalProps {
@@ -25,6 +26,9 @@ export const ReusableModal: React.FC<MyModalProps> = ({ open, onClose, children,
     Object.entries(customStyles).filter(([key]) => !POSITION_KEYS.has(key))
   )
   return (
+    <>
+    {/* Back closes the dialog as its X does, not the pane under it. */}
+    <OverlayBackClose open={open} onClose={() => onClose?.()} enabled={isPhone} />
     <Dialog
       open={open}
       onClose={onClose}
@@ -68,5 +72,6 @@ export const ReusableModal: React.FC<MyModalProps> = ({ open, onClose, children,
     >
       {children}
     </Dialog>
+    </>
   )
 }

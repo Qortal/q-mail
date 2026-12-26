@@ -284,3 +284,24 @@ describe('drafts written in a conversation', () => {
     deleteComposeDraft(address, key)
   })
 })
+
+describe('a draft that gets another key', () => {
+  it('moves in one write, so it need not fit twice', () => {
+    localStorage.clear()
+    const draft = { ...base, value: 'x'.repeat(6000) }
+    saveComposeDraft('Qme', 'me::bob', draft)
+    const real = Storage.prototype.setItem
+    const small = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (value.length > 10_000) throw new DOMException('full', 'QuotaExceededError')
+      real.call(this, key, value)
+    })
+    try {
+      expect(saveComposeDraft('Qme', 'me::carol', draft, 'me::bob')).toBe(true)
+      // One that fits nowhere leaves the old one as it was.
+      expect(saveComposeDraft('Qme', 'me::dave', { ...draft, value: 'x'.repeat(20_000) }, 'me::carol')).toBe(false)
+    } finally {
+      small.mockRestore()
+    }
+    expect(Object.keys(readComposeDrafts('Qme'))).toEqual(['me::carol'])
+  })
+})

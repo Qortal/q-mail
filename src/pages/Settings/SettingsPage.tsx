@@ -2,8 +2,8 @@
  * Settings: a full page (docs/DESIGN.md → Settings page), reached from the
  * navigation. Sections: Account, Appearance, Mail, Sync, About.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useLocation, useNavigate, type Location } from 'react-router-dom';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { UNSAFE_NavigationContext, useLocation, useNavigate, type Location } from 'react-router-dom';
 import {
   Avatar,
   Box,
@@ -44,8 +44,11 @@ import { FooterSettings } from './FooterSettings';
 import { InboxNamesSettings } from './InboxNamesSettings';
 import { SETTINGS_PATH } from './settingsPath';
 import { registerBackLayer } from '../../layout/backStack';
+import { OVERLAY_STATE_KEY } from '../../layout/OverlayBackClose';
 
 export { SETTINGS_PATH };
+/** Settings was closed with its arrow or a swipe: its own entry was replaced, so any it comes Back to is left over. */
+let leftWithArrow = false;
 export const APP_VERSION: string = packageJson.version;
 const SOURCE_URL = 'https://github.com/Qortal/q-mail';
 /**
@@ -191,11 +194,21 @@ export function SettingsPage() {
   };
 
   const goBack = () => {
+    leftWithArrow = true;
     const background = (location.state as { backgroundLocation?: Location } | null)?.backgroundLocation;
     // Replace the Settings entry rather than push mail on top of it, so
     // hardware Back afterwards does not bring Settings back (pitfall 8).
-    navigate(background ?? '/', { replace: true });
+    // With its state, or the open pane would take this for Back and close;
+    // without the menu that Settings was opened from.
+    const state = background?.state ? { ...background.state, [OVERLAY_STATE_KEY]: undefined } : undefined;
+    navigate(background ?? '/', { replace: true, state });
   };
+  // A dialog closed with its own button left a second Settings entry, which
+  // goBack didn't replace: Back must not open Settings again from there.
+  const { navigator } = useContext(UNSAFE_NavigationContext);
+  useLayoutEffect(() => {
+    if (leftWithArrow && (navigator as { action?: string }).action === 'POP') goBackRef.current();
+  }, [navigator]);
   // A swipe back leaves Settings as its Back arrow does (SwipeBack).
   const goBackRef = useRef(goBack);
   useEffect(() => {

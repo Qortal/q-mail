@@ -141,6 +141,8 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [composerMounted, setComposerMounted] = useState(false);
+  const [composerReady, setComposerReady] = useState(false);
+  const onComposerReady = useCallback(() => setComposerReady(true), []);
   const [pendingComposer, setPendingComposer] = useState<{ quoteHtml?: string } | null>(null);
   const generation = useRef(0);
   const hashMapRef = useRef(hashMapMailMessages);
@@ -292,15 +294,15 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
     setComposerMounted(true);
   }, []);
 
-  // Once the (lazy) composer is mounted, ask it to open with the pending quote.
+  // Once the (lazy) composer has loaded and listens, ask it to open with the pending quote.
   useEffect(() => {
-    if (!composerMounted || !pendingComposer) return;
+    if (!composerReady || !pendingComposer) return;
     const timer = setTimeout(() => {
       executeEvent("openNewThreadMessageModal", { quoteHtml: pendingComposer.quoteHtml });
       setPendingComposer(null);
     }, 0);
     return () => clearTimeout(timer);
-  }, [composerMounted, pendingComposer]);
+  }, [composerReady, pendingComposer]);
 
   const messageCallback = useCallback(
     (msg: any) => {
@@ -419,6 +421,7 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
             currentThread={currentThread}
             messageCallback={messageCallback}
             members={composerMembers ?? {}}
+            onReady={onComposerReady}
           />
         </Suspense>
       )}

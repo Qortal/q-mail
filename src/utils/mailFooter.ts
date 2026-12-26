@@ -233,6 +233,14 @@ export const buildNewMessageBody = (footerBlock: string): string =>
 
 const EMPTY_LINE = "<p><br></p>";
 
+/** How many characters of a body, as the editor counts them, the footer at its end takes; 0 when it isn't there. */
+export const footerLengthIn = (body: string, footerBlock: string): number => {
+  if (!footerBlock || !body.endsWith(footerBlock)) return 0;
+  const lines = footerBlock.replace(/<\/p>$/, "").split("</p>");
+  const text = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  return lines.reduce((length, line) => length + text(line).length + 1, 0);
+};
+
 /**
  * Swap the footer block in a body (the From name changed). Returns the new
  * body, or null when the old block is no longer there as inserted (the user

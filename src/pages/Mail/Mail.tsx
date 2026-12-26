@@ -145,14 +145,14 @@ import {
   type MailSearchScope,
   type MailboxRef,
 } from "./mailSearch";
-import { getSentRecipientDisplayLabel } from "./mailIdentifier";
+import { getSentRecipientDisplayLabel, isSameMail } from "./mailIdentifier";
 import { lazyNamed, preloadOnIdle } from "../../components/common/lazyNamed";
 import { ListSkeleton } from "../../layout/states";
 import { ReaderErrorBoundary } from "./ReaderErrorBoundary";
 import { TOUR_STATUS_DISMISSED, TOUR_STATUS_STORAGE_KEY } from "./tourStatus";
 import { useKeyboardShortcuts, type ShortcutAction } from "../../hooks/useKeyboardShortcuts";
-import { usePhoneBackClose } from "../../layout/usePhoneBackClose";
-import { useComposerCloseGuard, useComposerSecondEntryBack } from "./useComposerCloseGuard";
+import { subPaneOf, usePhoneBackClose } from "../../layout/usePhoneBackClose";
+import { useComposerCloseGuard } from "./useComposerCloseGuard";
 import { errorMessage, isHubDecline } from "../../utils/hubErrors";
 import {
   ALIAS_SCAN_MAX_PAGES,
@@ -3162,10 +3162,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const [openConversation, setOpenConversation] =
     useState<OpenConversation | null>(null);
   const newestReceivedRef = useRef<{ user: string; id: string } | null>(null);
-  // How to leave the composer under the open conversation; `count` changes each
-  // time it stays open after all, so the phone's Back entry is set again.
+  // How to leave the composer under the open conversation; `count` tells one from the next.
   const [conversationComposer, setConversationComposer] = useState<{ leave: LeaveComposer; count: number } | null>(null);
   const composerCountRef = useRef(0);
+  const [conversationBackCount, setConversationBackCount] = useState(0);
+  const asksAfterBackRef = useRef(false);
   const onConversationComposer = useCallback((leave: LeaveComposer | null) => {
     composerCountRef.current += 1;
     leaveComposerRef.current = leave;
@@ -3234,7 +3235,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const openMessageFromList = (item: any) => {
     const id = item?.id || item?.identifier;
     if (!id) return;
-    void openMessage(item?.user, id, item, undefined);
+    leavingComposer(() => void openMessage(item?.user, id, item, undefined));
+  };
+  // A mail to two of the user's names is one message in a conversation: all
+  // of it goes to the archive.
+  const copiesOf = (target: any): any[] => {
+    const copies = isConversationView ? combinedInboxMessages.filter((row: any) => isSameMail(row, target)) : [];
+    return copies.length ? copies : [target];
   };
   const openAdjacentMessage = (step: 1 | -1) => {
     if (!shortcutList.length) return;
@@ -3269,7 +3276,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       archive: () => {
         if (!isReadingOpen || !(isInboxViewActive || isArchivedViewActive)) return false;
         if (readerShowsArchived) unarchiveMessages([message]);
-        else archiveMessages([message]);
+        else archiveMessages(copiesOf(message));
         closeOpenMessage();
       },
       markUnread: () => {
@@ -3666,7 +3673,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const readerCanMarkUnread = readerCanArchive;
   const readerArchive = (target: any) => {
     if (readerShowsArchived) unarchiveMessages([target]);
-    else archiveMessages([target]);
+    else archiveMessages(copiesOf(target));
     closeOpenMessage();
     dispatch(
       setNotification({
@@ -3788,7 +3795,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     ? "opening"
     : isConversationOpen
     ? conversationComposer
-      ? `conversation-compose:${conversationComposer.count}`
+      ? `conversation-compose:${conversationComposer.count}.${conversationBackCount}`
       : "conversation"
     : isConversationView && showConversationArchive && !hasSearchQuery
     ? "conversation-archive"
@@ -3797,6 +3804,14 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     : activeAliasInboxName
     ? "alias-inbox"
     : null;
+  // Back has already left the composer's entry: a question is asked once there
+  // is an entry for it again (as in useComposerCloseGuard). Before
+  // usePhoneBackClose, so it can't run in the pass that asks for the new entry.
+  useEffect(() => {
+    if (!asksAfterBackRef.current || subPaneOf(location.state) !== phoneSubPaneKey) return;
+    asksAfterBackRef.current = false;
+    conversationComposer?.leave();
+  }, [conversationComposer, location, phoneSubPaneKey]);
   usePhoneBackClose({
     enabled: isOnePane,
     activeKey: phoneSubPaneKey,
@@ -3807,7 +3822,12 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       else if (phoneSubPaneKey === "opening") onOk(undefined);
       else if (phoneSubPaneKey === "conversation") closeConversation();
       else if (phoneSubPaneKey === "conversation-archive") setShowConversationArchive(false);
-      else if (phoneSubPaneKey?.startsWith("conversation-compose")) conversationComposer?.leave();
+      else if (phoneSubPaneKey?.startsWith("conversation-compose")) {
+        if (conversationComposer?.leave.asks()) {
+          asksAfterBackRef.current = true;
+          setConversationBackCount(count => count + 1);
+        } else conversationComposer?.leave();
+      }
       else if (phoneSubPaneKey === "thread-group") {
         setSelectedGroup(null);
         setCurrentThread(null);
@@ -3818,9 +3838,6 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       }
     },
   });
-  useComposerSecondEntryBack(isOnePane && isComposeView ? composerBackKey : null, () =>
-    closeComposerOnBack(handleComposerClose)
-  );
 
   // ---- wide views (take the place of list + reading) -----------------------
   let wide: React.ReactNode | null = null;

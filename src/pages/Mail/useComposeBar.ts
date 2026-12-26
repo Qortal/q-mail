@@ -16,6 +16,7 @@ const SLACK_PX = 8;
 export function useComposeBar(barRef: RefObject<HTMLElement | null>, { enabled, value, fill }: { enabled: boolean; value: string; fill?: "full" | "wide" }) {
   const [stacked, setStacked] = useState(false);
   const stackedRef = useRef(false);
+  const [isTyping, setTyping] = useState(false);
   const timer = useRef(0);
 
   const editor = useCallback(() => {
@@ -63,7 +64,16 @@ export function useComposeBar(barRef: RefObject<HTMLElement | null>, { enabled, 
     const bar = barRef.current;
     if (!enabled || !bar) return;
     // Typing on a phone reaches `value` only when the word ends.
-    bar.addEventListener("input", measure);
+    const onInput = (event: Event) => {
+      measure();
+      if ((event as InputEvent).isComposing) setTyping(Boolean(bar.querySelector(".ql-editor")?.textContent?.trim()));
+    };
+    let typed = 0;
+    const onWordEnd = () => {
+      typed = window.setTimeout(() => setTyping(false), 0);
+    };
+    bar.addEventListener("input", onInput);
+    bar.addEventListener("compositionend", onWordEnd);
     let width = 0;
     const observer =
       typeof ResizeObserver === "function"
@@ -78,7 +88,9 @@ export function useComposeBar(barRef: RefObject<HTMLElement | null>, { enabled, 
     const field = bar.querySelector(".ql-container");
     if (field) observer?.observe(field);
     return () => {
-      bar.removeEventListener("input", measure);
+      bar.removeEventListener("input", onInput);
+      bar.removeEventListener("compositionend", onWordEnd);
+      window.clearTimeout(typed);
       observer?.disconnect();
       window.clearTimeout(timer.current);
     };
@@ -101,5 +113,5 @@ export function useComposeBar(barRef: RefObject<HTMLElement | null>, { enabled, 
     window.setTimeout(focus, BACK_FROM_PICKER_MS);
   }, [barRef, editor, enabled]);
 
-  return { stacked: stacked && !fill, resumeWriting };
+  return { stacked: stacked && !fill, /** A word is being composed that `value` doesn't have yet. */ isTyping, resumeWriting };
 }

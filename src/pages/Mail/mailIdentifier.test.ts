@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   getSentRecipientDisplayLabel,
   getSentRecipientGroupKey,
-  isSentMailIdentifier,
+  isSameMail, isSentMailIdentifier,
   parseSentRecipientFromIdentifier,
 } from './mailIdentifier'
 import { aliasMailIdentifier as buildAliasMailIdentifier, directMailIdentifier as buildDirectMailIdentifier } from '../../utils/mailCompose'
@@ -109,5 +109,13 @@ describe('sent grouping and labels', () => {
   it('isSentMailIdentifier is unchanged for underscore names', () => {
     expect(isSentMailIdentifier(buildDirectMailIdentifier('x_y_z', ADDRESS, 'id'))).toBe(true)
     expect(isSentMailIdentifier('qortal_qmail_thread_group1_tok')).toBe(false)
+  })
+
+  it('knows the copies of one mail', () => {
+    const row = (to: string, id: string, user = 'Bob') => ({ id: buildDirectMailIdentifier(to, ADDRESS, id), user })
+    expect(isSameMail(row('me', 'a1'), row('shop', 'a1', 'bob'))).toBe(true)
+    expect(isSameMail(row('me', 'a1'), row('me', 'a2'))).toBe(false)
+    expect(isSameMail(row('me', 'a1'), row('me', 'a1', 'eve'))).toBe(false)
+    expect(isSameMail({ id: 'x', user: 'bob' }, { id: 'x', user: 'bob' })).toBe(false)
   })
 })

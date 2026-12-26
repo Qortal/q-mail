@@ -10,18 +10,23 @@ import ArchiveOutlinedIcon from "@mui/icons-material/ArchiveOutlined";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import CloseIcon from "@mui/icons-material/Close";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
+import PushPinIcon from "@mui/icons-material/PushPin";
+import PushPinOutlinedIcon from "@mui/icons-material/PushPinOutlined";
 import UnarchiveOutlinedIcon from "@mui/icons-material/UnarchiveOutlined";
 import { useSelector } from "react-redux";
 import type { Conversation } from "../../../conversations/conversationIndex";
 import type { Topic } from "../../../conversations/topics";
 import { dayKey, dayLabel } from "../../../conversations/dates";
 import type { ConversationMessage } from "../../../conversations/messages";
+import { HAS_FAILED, lockedPinMessages, pinnedFirst, pinnedTopicKeys, refreshPins, togglePin } from "../../../conversations/pins";
 import { LoadMoreSentinel, EmptyState, ListSkeleton } from "../../../layout/states";
 import { OverlayBackClose } from "../../../layout/OverlayBackClose";
 import { PaneHeader } from "../../../layout/PaneHeader";
 import type { RootState } from "../../../state/store";
+import { readPinnedTopics, usePinnedTopics, writePinnedTopics } from "../../../utils/pinnedTopics";
 import { requestBodies, retryBody } from "./bodyStore";
-import { planNewTopic, planReply, planReplyTo, type ComposePlan } from "./composePlan";
+import { listComposeDrafts } from "../composeDrafts";
+import { planDraft, planNewTopic, planReply, planReplyTo, type ComposePlan } from "./composePlan";
 import { ComposerBar, OpenComposer, type LeaveComposer, type StartWith } from "./ConversationComposer";
 import { ConversationAvatar } from "./ConversationAvatar";
 import { isUnread, useNow } from "./ConversationList";
@@ -29,13 +34,15 @@ import { ConversationName, spokenConversation } from "./ConversationName";
 import { useConversationState } from "./conversationStore";
 import { moveMessage, moveTopic } from "./moves";
 import { useRowMenu } from "../useRowMenu";
-import { resolveArchived, resolveOpen, type OpenConversation } from "./openConversation";
+import { resolveArchived, resolveOpen, type OpenConversation, type PickedTopic } from "./openConversation";
 import { MessageBubble, type BubbleActions } from "./MessageBubble";
+import { dragScrollSx, useDragScroll } from "./useDragScroll";
 
 /** Messages shown and decrypted at first, and added each time older ones are asked for. */
 export const FEED_PAGE = 30;
 /** From here on, messages far off screen are not drawn. */
 const DEFER_FROM = 60;
+const BACK_FOR_GOOD_MS = 1000;
 /** This close to the end counts as being at the end. */
 const AT_END_PX = 60;
 
@@ -65,9 +72,10 @@ export function ConversationFeed(props: ConversationFeedProps) {
   const { index, ready } = useConversationState();
   const live = resolveOpen(open, index);
   const archived = resolveArchived(open, index);
-  const [picked, setPicked] = useState<{ token: number; archived: boolean } | null>(null);
+  const [picked, setPicked] = useState<{ token: number; archived: boolean } | null>(() => (open.view ? { token: open.token, archived: open.view.archived } : null));
   const wantsArchived = picked?.token === open.token ? picked.archived : Boolean(open.archived);
   const showArchived = (on: boolean) => {
+    open.view = undefined;
     setPicked({ token: open.token, archived: on });
     // The pressed button goes away with the feed it was on.
     requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-conversation-focus]")?.focus());
@@ -149,6 +157,11 @@ const CloseButton = ({ onClose }: { onClose: () => void }) => (
 
 interface TopicBarProps {
   conversation: Conversation;
+  /** Pinned ones first. */
+  topics: Topic[];
+  pinned: string[];
+  /** Counts up with each topic the user pins. */
+  pinnedNow: number;
   active: string | null;
   /** Older messages are still locked, so the counts can grow. */
   more: boolean;
@@ -161,27 +174,18 @@ interface TopicBarProps {
   /** The header's Back leads to the topics already. */
   backInHeader: boolean;
   onMove: (key: string, label: string) => void;
+  /** Pins the topic, or takes the pin away. Null while there is nothing to put it in front of. */
+  onPin: ((key: string) => void) | null;
   /** Null while nothing can be written. */
   onNewTopic: (() => void) | null;
 }
 
 const chipSx = { height: 36, maxWidth: 280, borderRadius: 999, fontSize: "0.9rem", fontWeight: 500, flexShrink: 0 };
 
-function TopicBar({ conversation, active, more, isArchive, otherCount, onPick, onSwitch, backInHeader, onMove, onNewTopic }: TopicBarProps) {
+function TopicBar({ conversation, topics, pinned, pinnedNow, active, more, isArchive, otherCount, onPick, onSwitch, backInHeader, onMove, onPin, onNewTopic }: TopicBarProps) {
   const menu = useRowMenu<Topic>();
   const barRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const bar = barRef.current;
-    if (!bar) return;
-    // A mouse wheel only turns up and down.
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaX || !event.deltaY || bar.scrollWidth <= bar.clientWidth) return;
-      event.preventDefault();
-      bar.scrollLeft += event.deltaY;
-    };
-    bar.addEventListener("wheel", onWheel, { passive: false });
-    return () => bar.removeEventListener("wheel", onWheel);
-  }, []);
+  useDragScroll(barRef);
   // A topic picked from a message can be out of sight here.
   useEffect(() => {
     const bar = barRef.current;
@@ -190,11 +194,18 @@ function TopicBar({ conversation, active, more, isArchive, otherCount, onPick, o
     if (chip.offsetLeft < bar.scrollLeft) bar.scrollLeft = chip.offsetLeft - 16;
     else if (chip.offsetLeft + chip.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = chip.offsetLeft + chip.offsetWidth - bar.clientWidth + 16;
   }, [active]);
+  // A topic just pinned is at the front now.
+  useEffect(() => {
+    if (!pinnedNow) return;
+    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    barRef.current?.scrollTo?.({ left: 0, behavior: calm ? "auto" : "smooth" });
+  }, [pinnedNow]);
 
   const chip = (key: string | null, label: string, count: string, topic?: Topic) => (
     <Chip
       key={key === null ? "all" : `topic:${key}`}
       label={`${label} · ${count}`}
+      icon={topic && pinned.includes(topic.key) ? <PushPinIcon titleAccess="Pinned" sx={{ fontSize: "1rem !important" }} /> : undefined}
       onClick={() => onPick(key)}
       {...(topic && menu.triggerFor(topic))}
       title={topic ? `${label} (right-click or hold for more)` : undefined}
@@ -209,6 +220,8 @@ function TopicBar({ conversation, active, more, isArchive, otherCount, onPick, o
     <Box
       ref={barRef}
       role="group"
+      // Slid to its start with one swipe too many: that is not "back".
+      data-no-swipe-back=""
       aria-label={isArchive ? "Archived topics" : "Topics"}
       sx={theme => ({
         position: "relative",
@@ -222,6 +235,7 @@ function TopicBar({ conversation, active, more, isArchive, otherCount, onPick, o
         scrollbarWidth: "none",
         "&::-webkit-scrollbar": { display: "none" },
         borderBottom: `1px solid ${theme.palette.divider}`,
+        ...dragScrollSx,
       })}
     >
       {isArchive ? (
@@ -230,7 +244,7 @@ function TopicBar({ conversation, active, more, isArchive, otherCount, onPick, o
         <Chip icon={<AddIcon fontSize="small" />} label="New topic" onClick={() => onNewTopic?.()} disabled={!onNewTopic} variant="outlined" sx={chipSx} />
       )}
       {chip(null, "All", String(conversation.messages.length))}
-      {conversation.topics.map(topic => chip(topic.key, topic.label, `${topic.count}${plus}`, topic))}
+      {topics.map(topic => chip(topic.key, topic.label, `${topic.count}${plus}`, topic))}
       {!isArchive && otherCount > 0 && (
         <Chip icon={<ArchiveOutlinedIcon fontSize="small" />} label={`Archived · ${otherCount}`} onClick={onSwitch} variant="outlined" sx={chipSx} />
       )}
@@ -238,6 +252,7 @@ function TopicBar({ conversation, active, more, isArchive, otherCount, onPick, o
         title: topic.label,
         ariaLabel: `Actions for the topic ${topic.label}`,
         actions: [
+          ...(onPin ? [{ id: pinned.includes(topic.key) ? ("unpin" as const) : ("pin" as const), label: pinned.includes(topic.key) ? "Unpin topic" : "Pin topic", onSelect: () => onPin(topic.key) }] : []),
           isArchive
             ? { id: "unarchive", label: "Move topic back", onSelect: () => onMove(topic.key, topic.label) }
             : { id: "archive", label: "Archive topic", onSelect: () => onMove(topic.key, topic.label) },
@@ -259,18 +274,37 @@ interface FeedProps extends ConversationFeedProps {
   onMoveTopic: (key: string, label: string, toArchive: boolean) => void;
 }
 
+interface Latest extends FeedProps {
+  compose: (plan: ComposePlan | null, startWith?: StartWith) => void;
+  leaving: (then: () => void) => void;
+  viewNow: (message: ConversationMessage) => NonNullable<OpenConversation["view"]>;
+}
+
 function Feed(props: FeedProps) {
+  // What the handlers that never change work with.
+  const latest = useRef({ ...props } as Latest);
   const { conversation, isArchive, fromTopics, otherCount, ownNames, onePane, onClose, onMarkRead } = props;
   const hidden = props.hidden || isArchive;
   const { messages, topics, topicOf, participants } = conversation;
   const readState = useSelector((state: RootState) => state.mail.readState);
   const now = useNow();
-  const [topic, setTopic] = useState<string | null>(null);
+  // Back from the full message, to where the reader was.
+  const { open } = props;
+  const [view] = useState(() => (open.view?.archived === isArchive ? open.view : undefined));
+  useEffect(() => {
+    // The feed can show for a moment while the full message is still opening:
+    // that isn't the return.
+    const back = window.setTimeout(() => {
+      open.view = undefined;
+    }, BACK_FOR_GOOD_MS);
+    return () => window.clearTimeout(back);
+  }, [open]);
+  const [topic, setTopic] = useState<PickedTopic | null>(view?.topic ?? null);
   const [composer, setComposer] = useState<{ id: number; plan: ComposePlan; startWith: StartWith } | null>(null);
 
   // The window grows upwards; newer messages always show.
-  const [since, setSince] = useState(() => messages[Math.max(0, messages.length - FEED_PAGE)]?.createdAt ?? 0);
-  const [pages, setPages] = useState(1);
+  const [since, setSince] = useState(() => view?.since ?? messages[Math.max(0, messages.length - FEED_PAGE)]?.createdAt ?? 0);
+  const [pages, setPages] = useState(view?.pages ?? 1);
   const loadedPart = useMemo(() => messages.filter(message => message.createdAt >= since), [messages, since]);
   const olderCount = messages.length - loadedPart.length;
   // Sent mail can arrive after the conversation was opened, years of it at
@@ -278,18 +312,55 @@ function Feed(props: FeedProps) {
   if (loadedPart.length > (pages + 1) * FEED_PAGE) {
     const start = messages[messages.length - pages * FEED_PAGE].createdAt;
     if (start > since) setSince(start);
+  } else if (!loadedPart.length && messages.length) {
+    // The newest ones were all archived.
+    setSince(messages[Math.max(0, messages.length - FEED_PAGE)].createdAt);
   }
-  const shownTopic = topic !== null && topics.some(item => item.key === topic) ? topic : null;
-  const shown = shownTopic === null ? loadedPart : loadedPart.filter(message => topicOf.get(message.key) === shownTopic);
+  const shownTopic = !topic ? null : topics.some(item => item.key === topic.key) ? topic.key : ((topic.message && topicOf.get(topic.message)) ?? null);
+  const showTopic = useCallback((key: string | null) => {
+    const { messages: all, topicOf: topicsOf } = latest.current.conversation;
+    setTopic(key === null ? null : { key, message: [...all].reverse().find(message => topicsOf.get(message.key) === key)?.key });
+  }, []);
+  // A topic also shows what is decrypted of it further back.
+  const shown = useMemo(
+    () => (shownTopic === null ? loadedPart : messages.filter(message => topicOf.get(message.key) === shownTopic).slice(-(pages + 1) * FEED_PAGE)),
+    [loadedPart, messages, pages, shownTopic, topicOf]
+  );
   // Not the ones peers are asked for again: those can take a minute.
+  const shownAtFirst = useRef(shown);
   const loading = loadedPart.some(message => !message.status || message.status === "loading");
   const locked = messages.some(message => !message.body);
+
+  // A pinned topic can be further back than what is loaded, with locked mail in between.
+  const newestShown = shown[shown.length - 1];
+  const hidesNewer = shownTopic !== null && newestShown && messages.some(message => !message.body && !HAS_FAILED.includes(message.status) && message.createdAt > newestShown.createdAt && message.createdAt < since);
 
   useEffect(() => {
     // Newest first: that is where the reader starts.
     const missing = loadedPart.filter(message => !message.status).map(message => message.copies[0]);
     if (missing.length) requestBodies(missing.reverse(), ownNames);
   }, [loadedPart, ownNames]);
+
+  // ---- pinned topics
+  const address = useSelector((state: RootState) => state.auth.user?.address);
+  const pins = usePinnedTopics(address);
+  const pinned = useMemo(() => (isArchive ? [] : pinnedTopicKeys(conversation, pins)), [conversation, isArchive, pins]);
+  const orderedTopics = useMemo(() => pinnedFirst(topics, pinned), [pinned, topics]);
+  const canPin = !isArchive && (topics.length > 1 || pinned.length > 0);
+  const [pinnedNow, setPinnedNow] = useState(0);
+  const pinTopic = (key: string) => {
+    const before = readPinnedTopics(address);
+    const next = togglePin(before, conversation, key);
+    writePinnedTopics(address, next);
+    if (next.length > before.length) setPinnedNow(count => count + 1);
+  };
+  useEffect(() => {
+    if (isArchive) return;
+    const wanted = lockedPinMessages(conversation, pins, shownTopic).map(message => message.copies[0]);
+    if (wanted.length) requestBodies(wanted, ownNames);
+    const next = refreshPins(pins, conversation);
+    if (next !== pins) writePinnedTopics(address, next);
+  }, [address, conversation, isArchive, ownNames, pins, shownTopic]);
 
   // ---- read marks: once per opening, so "Mark as unread" stays
   const { marked } = props.open;
@@ -332,7 +403,22 @@ function Feed(props: FeedProps) {
     scroller.scrollTop = scroller.scrollHeight;
     setShowJump(false);
   }, []);
-  useLayoutEffect(toEnd, [shownTopic, toEnd]);
+  // Not when the topic on show only turns out to have another key.
+  const showsAll = shownTopic === null;
+  useLayoutEffect(toEnd, [showsAll, topic, toEnd]);
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!view || !scroller) return;
+    // It may have been archived: then the one after it.
+    const key = shownAtFirst.current.find(item => item.key === view.message || item.createdAt > view.at)?.key;
+    const message = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message]")).find(node => node.dataset.message === key);
+    if (!message) return;
+    const place = message.getBoundingClientRect();
+    const frame = scroller.getBoundingClientRect();
+    scroller.scrollTop += place.top - frame.top - Math.max(0, (frame.height - place.height) / 2);
+    atEnd.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < AT_END_PX;
+    lastTop.current = scroller.scrollTop;
+  }, [view]);
   useEffect(() => {
     const scroller = scrollerRef.current;
     const content = contentRef.current;
@@ -381,7 +467,16 @@ function Feed(props: FeedProps) {
   const compose = (plan: ComposePlan | null, startWith: StartWith = "text") => {
     if (plan) leaving(() => setComposer({ id: nextId.current++, plan, startWith }));
   };
-  const writeIn = (key: string | null) => compose(key === null ? planNewTopic(conversation, ownNames) : planReply(conversation, key, ownNames));
+  const planIn = (key: string | null) => planDraft(conversation, key, ownNames, listComposeDrafts(address ?? "")) ?? planReply(conversation, key, ownNames);
+  const writeIn = (key: string | null) => {
+    // Leaving first: it saves the draft of what is open.
+    if (key === null) compose(planNewTopic(conversation, ownNames));
+    else
+      leaving(() => {
+        const plan = planIn(key);
+        if (plan) setComposer({ id: nextId.current++, plan, startWith: "text" });
+      });
+  };
   const moveTopicAway = (key: string, label: string) => {
     const go = () => props.onMoveTopic(key, label, !isArchive);
     // The composer goes with its topic, or with the whole conversation.
@@ -390,9 +485,9 @@ function Feed(props: FeedProps) {
   };
   const closeComposer = useCallback(() => setComposer(null), []);
 
+  const viewNow = (message: ConversationMessage) => ({ archived: isArchive, topic, since, pages, message: message.key, at: message.createdAt });
+  latest.current = { ...props, compose, leaving, viewNow };
   // The bubbles get one object for good, so typing or a new mail doesn't redraw them.
-  const latest = useRef({ ...props, compose, leaving });
-  latest.current = { ...props, compose, leaving };
   const actions = useMemo<BubbleActions>(() => {
     const rowsOf = (message: ConversationMessage) => message.inboxIds.map(id => ({ id }));
     return {
@@ -400,7 +495,11 @@ function Feed(props: FeedProps) {
       forward: message => latest.current.leaving(() => latest.current.onForward(message.body)),
       openFull: message => {
         const row = message.copies.find(copy => copy.id === message.inboxIds[0]);
-        if (row) latest.current.leaving(() => latest.current.onOpenFull(row.user, row.id, row));
+        if (!row) return;
+        latest.current.leaving(() => {
+          latest.current.open.view = latest.current.viewNow(message);
+          latest.current.onOpenFull(row.user, row.id, row);
+        });
       },
       markUnread: message => latest.current.onMarkUnread(rowsOf(message)),
       archive: message => {
@@ -410,12 +509,12 @@ function Feed(props: FeedProps) {
         else latest.current.leaving(archive);
       },
       retry: message => retryBody(message.copies[0], latest.current.ownNames),
-      pickTopic: setTopic,
+      pickTopic: showTopic,
       expand: () => {
         atEnd.current = false;
       },
     };
-  }, []);
+  }, [showTopic]);
 
   const isGroup = participants.length > 1;
   // Until a mail to several people is decrypted, they are a guess from its copies, and
@@ -446,6 +545,11 @@ function Feed(props: FeedProps) {
         backLabel={fromTopics ? "Back to topics" : "Back to conversations"}
         actions={
           <>
+            {canPin && shownTopic !== null && (
+              <IconButton onClick={() => pinTopic(shownTopic)} aria-pressed={pinned.includes(shownTopic)} aria-label="Pin topic" title={pinned.includes(shownTopic) ? "Unpin topic" : "Pin topic"} sx={{ minWidth: 44, minHeight: 44 }}>
+                {pinned.includes(shownTopic) ? <PushPinIcon /> : <PushPinOutlinedIcon />}
+              </IconButton>
+            )}
             {actsOn && moveLabel && (
               <IconButton onClick={() => moveTopicAway(actsOn.key, actsOn.label)} aria-label={moveLabel} title={moveLabel} sx={{ minWidth: 44, minHeight: 44 }}>
                 {isArchive ? <UnarchiveOutlinedIcon /> : <ArchiveOutlinedIcon />}
@@ -457,14 +561,18 @@ function Feed(props: FeedProps) {
       />
       <TopicBar
         conversation={conversation}
+        topics={orderedTopics}
+        pinned={pinned}
+        pinnedNow={pinnedNow}
         active={shownTopic}
         more={locked}
         isArchive={isArchive}
         otherCount={otherCount}
-        onPick={setTopic}
+        onPick={showTopic}
         onSwitch={() => leaving(props.onSwitch)}
         backInHeader={onePane && fromTopics}
         onMove={moveTopicAway}
+        onPin={canPin ? pinTopic : null}
         onNewTopic={waiting ? null : () => writeIn(null)}
       />
 
@@ -494,11 +602,6 @@ function Feed(props: FeedProps) {
                   Load older messages
                 </Button>
               </Box>
-            )}
-            {!shown.length && (
-              <Typography variant="body2" color="text.secondary" sx={{ textAlign: "center", py: 4 }}>
-                {loading ? "Loading messages…" : "The messages of this topic are further back."}
-              </Typography>
             )}
             <Box component="ul" aria-label="Messages" sx={{ m: 0, p: 0 }}>
               {shown.map((message, position) => {
@@ -547,6 +650,16 @@ function Feed(props: FeedProps) {
                 );
               })}
             </Box>
+            {hidesNewer && (
+              <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1, pt: 2.5 }}>
+                <Typography variant="body2" color="text.secondary" sx={{ textAlign: "center" }}>
+                  This topic may have newer messages.
+                </Typography>
+                <Button variant="outlined" onClick={loadOlder} disabled={loading} sx={{ minHeight: 44, borderRadius: 999, px: 2.5, textTransform: "none" }}>
+                  {loading ? "Loading…" : "Look for them"}
+                </Button>
+              </Box>
+            )}
           </Box>
         </Box>
         {showJump && (
@@ -585,7 +698,7 @@ function Feed(props: FeedProps) {
           plan={composer.plan}
           startWith={composer.startWith}
           onePane={onePane}
-          topics={topics}
+          topics={orderedTopics}
           shownTopic={shownTopic}
           onPickTopic={writeIn}
           ownNames={ownNames}
@@ -596,7 +709,7 @@ function Feed(props: FeedProps) {
         <ComposerBar
           label={waiting || !reply ? "Message" : `Message in ${reply.label}`}
           waiting={waiting || !reply}
-          onStart={startWith => compose(reply, startWith)}
+          onStart={startWith => compose(planIn(shownTopic), startWith)}
         />
       )}
     </>

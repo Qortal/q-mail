@@ -11,6 +11,8 @@ import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
 import { useDispatch } from 'react-redux';
 import { setNotification } from '../../state/features/notificationsSlice';
 import { fetchingLabel } from '../../layout/states';
+import { OverlayBackClose } from '../../layout/OverlayBackClose';
+import { useLayoutMode } from '../../layout/useLayoutMode';
 import { attachmentDisplayName, attachmentKind, attachmentSizeHint, formatFileSize, type AttachmentRef } from '../../utils/attachmentMeta';
 import { AttachmentIcon } from './AttachmentIcon';
 import { useAttachment } from './useAttachment';
@@ -27,6 +29,7 @@ export function AttachmentCard({ attachment, onOpen, compact }: AttachmentCardPr
   const theme = useTheme();
   const dispatch = useDispatch();
   const state = useAttachment(attachment);
+  const isPhone = useLayoutMode() === 'phone';
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [saving, setSaving] = useState(false);
   const cardRef = useRef<HTMLButtonElement | null>(null);
@@ -148,6 +151,7 @@ export function AttachmentCard({ attachment, onOpen, compact }: AttachmentCardPr
       >
         <MoreVertIcon />
       </IconButton>
+      <OverlayBackClose open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)} enabled={isPhone} />
       <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)}>
         <MenuItem
           onClick={() => {

@@ -31,13 +31,14 @@ const count = (value: string, char: string) => value.split(char).length - 1;
  */
 function trimWebAddress(value: string): string {
   let end = value.length;
-  while (end > 0) {
+  // Counted once: a mail can hold any number of brackets.
+  let round = count(value, ")") - count(value, "(");
+  let square = count(value, "]") - count(value, "[");
+  for (; end > 0; end--) {
     const last = value[end - 1];
-    const head = value.slice(0, end);
-    if (".,;:!?*".includes(last)) end--;
-    else if (last === ")" && count(head, ")") > count(head, "(")) end--;
-    else if (last === "]" && count(head, "]") > count(head, "[")) end--;
-    else break;
+    if (last === ")" && round > 0) round--;
+    else if (last === "]" && square > 0) square--;
+    else if (!".,;:!?*".includes(last)) break;
   }
   return value.slice(0, end);
 }

@@ -2,7 +2,7 @@
  * Reply on a thread post: its quote reaches the composer, also when the
  * thread has a stored draft, and a quote nobody answered is not a draft.
  */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import Quill from 'quill'
@@ -42,7 +42,7 @@ function mount() {
   render(
     <Provider store={store}>
       <HubThemeProvider storageKey={THEME_STORAGE_KEY} config={themeConfig}>
-        <NewThread isMessage groupInfo={GROUP} currentThread={THREAD} members={{}} />
+        <NewThread isMessage groupInfo={GROUP} currentThread={THREAD} members={{ me: { publicKey: 'key' } }} />
       </HubThemeProvider>
     </Provider>
   )
@@ -102,6 +102,54 @@ describe('Reply in a group thread', () => {
     reply()
     await screen.findByText('Post Message')
     await waitFor(() => expect(text().trim()).toBe('Notes for later'))
+  })
+})
+
+describe('a post the browser has no room for', () => {
+  it('is not closed without asking', async () => {
+    mount()
+    reply()
+    await screen.findByText('Post Message')
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    try {
+      act(() => void editor().insertText(0, 'A long story', 'user'))
+      const close = () => fireEvent.click(screen.getByText('Post Message').parentElement!.querySelector('img')!)
+      close()
+      fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }))
+      expect(text()).toContain('A long story')
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep editing' })).toBeNull())
+      close()
+      fireEvent.click(await screen.findByRole('button', { name: 'Close anyway' }))
+      await waitFor(() => expect(screen.queryByText('Post Message')).toBeNull())
+    } finally {
+      full.mockRestore()
+    }
+  })
+})
+
+describe('a stored post', () => {
+  it('stays as it is when it is opened and closed untouched', async () => {
+    const files = [{ name: 'a.pdf', size: 3, type: null }]
+    storeDraft('<p>See the plan</p>', { attachments: files })
+    const before = JSON.stringify(drafts())
+    mount()
+    reply()
+    await screen.findByText('Post Message')
+    await wait(500)
+    await closeComposer()
+    expect(JSON.stringify(drafts())).toBe(before)
+  })
+
+  it('is kept until Hub has published it', async () => {
+    mount()
+    reply()
+    await screen.findByText('Post Message')
+    act(() => void editor().insertText(0, 'Straight away', 'user'))
+    fireEvent.keyDown(document.querySelector('.ql-editor')!, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(screen.queryByText('Post Message')).toBeNull())
+    expect(drafts()[key].value).toContain('Straight away')
   })
 })
 

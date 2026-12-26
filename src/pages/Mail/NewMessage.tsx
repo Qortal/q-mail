@@ -22,6 +22,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { OverlayBackClose } from "../../layout/OverlayBackClose";
 import { useLayoutMode } from "../../layout/useLayoutMode";
 import { SHORT_FRAME_MEDIA, useLandscapeFrame } from "../../utils/hubFrame";
 import ShortUniqueId from "short-unique-id";
@@ -83,6 +84,7 @@ import {
 import {
   buildNewMessageBody,
   footerBlockFor,
+  footerLengthIn,
   readMailFooter,
   swapFooterInBody,
   type FooterKind,
@@ -111,6 +113,7 @@ import {
   isDraftKeyFor,
   readComposeDrafts,
   saveComposeDraft,
+  TOO_BIG_QUESTION,
   type StoredComposeDraft,
 } from "./composeDrafts";
 import {
@@ -482,6 +485,7 @@ export const NewMessage = ({
   // so it gets the compact one too.
   const landscapeFrame = useLandscapeFrame();
   const isMobile = useLayoutMode() === "phone" || landscapeFrame;
+  const [fromListOpen, setFromListOpen] = useState(false);
   const isHydratingDraftRef = useRef(false);
   // A clear, inline error for the current send attempt (next to the toast).
   const [composeError, setComposeError] = useState<{
@@ -542,6 +546,8 @@ export const NewMessage = ({
   // must not reset what the user has written since.
   const appliedPrefillRef = useRef<ComposePrefill | null>(null);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
+  // Writing goes on at the end of a draft, above its footer.
+  const [draftCursor, setDraftCursor] = useState<{ loaded: number; fromEnd: number | null }>({ loaded: 0, fromEnd: null });
   // The draft save that is still waiting for a pause in the typing.
   const pendingSaveRef = useRef<(() => void) | null>(null);
   // The footer the composer inserted (src/utils/mailFooter.ts) and for which
@@ -576,6 +582,10 @@ export const NewMessage = ({
       cancelLabel: "Keep editing",
       destructive: true,
     });
+
+  const { Modal: TooBigModal, showModal: showTooBigModal } =
+    useConfirmationModal(TOO_BIG_QUESTION);
+  const draftFailedRef = useRef(false);
 
   const fromOptions = useMemo(() => {
     const options = dedupeStrings([user?.name || "", ...ownedNames]);
@@ -1080,6 +1090,11 @@ export const NewMessage = ({
       setCcMissing(storedDraft.ccPending ?? []);
       setDraftCcPending(storedDraft.ccPending ?? []);
       setDraftSavedAt(storedDraft.updatedAt || null);
+      const fromEnd = footerLengthIn(
+        fields.value,
+        footerBlockFor(readMailFooter(user?.address), storedDraft.fromName, storedDraft.replyTo ? "reply" : "new")
+      );
+      setDraftCursor(previous => ({ loaded: previous.loaded + 1, fromEnd }));
       window.setTimeout(() => {
         pendingDraftRef.current = null;
         isHydratingDraftRef.current = false;
@@ -1545,6 +1560,11 @@ export const NewMessage = ({
     setCcMissing(storedDraft.ccPending ?? []);
     setDraftCcPending(storedDraft.ccPending ?? []);
     setDraftSavedAt(storedDraft.updatedAt || null);
+    // Not while the user is in another field, picking who it goes to.
+    if (!(document.activeElement instanceof HTMLInputElement)) {
+      const fromEnd = footerLengthIn(fields.value, footerBlockFor(readMailFooter(address), storedDraft.fromName, replyTo ? "reply" : "new"));
+      setDraftCursor(previous => ({ loaded: previous.loaded + 1, fromEnd }));
+    }
     window.setTimeout(() => {
       isHydratingDraftRef.current = false;
     }, 0);
@@ -1567,20 +1587,21 @@ export const NewMessage = ({
     value,
   ]);
 
-  const saveDraft = useCallback(() => {
+  /** False when the draft could not be stored: it is too big, or storage is blocked. */
+  const saveDraft = useCallback((): boolean => {
     if (!activeDraftKey || !user?.address || isHydratingDraftRef.current)
-      return;
+      return true;
     const fromNameValue = fromName.trim();
     const toNameValue =
       resolvedTarget?.type === "name" ? resolvedTarget.label.trim() : "";
-    if (!fromNameValue || !toNameValue) return;
+    if (!fromNameValue || !toNameValue) return true;
 
     const ownKey = ownDraftKeyRef.current;
     const isStoredHere = isDraftKeyFor(ownKey, activeDraftKey);
-    if (isStoredHere && matchesStoredDraft()) return;
+    if (isStoredHere && matchesStoredDraft()) return true;
     if (!composerHasContent()) {
       clearStoredDraft();
-      return;
+      return true;
     }
 
     const updatedAt = Date.now();
@@ -1627,8 +1648,10 @@ export const NewMessage = ({
         : readComposeDrafts(user.address)[activeDraftKey]
         ? extraDraftKey(activeDraftKey, uid())
         : activeDraftKey;
-    saveComposeDraft(user.address, saveKey, draft);
-    if (ownKey && ownKey !== saveKey) deleteComposeDraft(user.address, ownKey);
+    if (!saveComposeDraft(user.address, saveKey, draft, ownKey)) {
+      setDraftSavedAt(null);
+      return false;
+    }
     ownDraftKeyRef.current = saveKey;
     storedContentRef.current = {
       toName: toNameValue,
@@ -1642,6 +1665,7 @@ export const NewMessage = ({
     };
     bodyEditedRef.current = false;
     setDraftSavedAt(updatedAt);
+    return true;
   }, [
     activeDraftKey,
     aliasValue,
@@ -1704,7 +1728,7 @@ export const NewMessage = ({
 
   // The drop zone is the attach row; its button opens the file picker.
   const barRef = useRef<HTMLDivElement | null>(null);
-  const { stacked: barStacked, resumeWriting } = useComposeBar(barRef, { enabled: compact, value, fill });
+  const { stacked: barStacked, isTyping, resumeWriting } = useComposeBar(barRef, { enabled: compact, value, fill });
   const dropzone = useDropzone({
     maxSize,
     noClick: true,
@@ -2144,15 +2168,18 @@ export const NewMessage = ({
     wouldLoseText: () => {
       if (activeDraftKey) {
         // Also what was typed in the last moments, before the save was due.
-        saveDraft();
-        return false;
+        draftFailedRef.current = !saveDraft();
+        return draftFailedRef.current;
       }
+      draftFailedRef.current = false;
       // A forward's own files are attached again when it is forwarded again.
       const addedFiles = attachments.filter(item => !item?.forwardKey).length;
       return composerHasContent(addedFiles) && !matchesStoredDraft();
     },
     isUntouched: () => !composerHasContent() && !compactDetailsOpen,
     confirmDiscard: async () => {
+      // What an earlier save kept stays.
+      if (draftFailedRef.current) return showTooBigModal();
       const confirmed = await showDiscardModal();
       if (confirmed) clearStoredDraft();
       return confirmed;
@@ -2163,6 +2190,8 @@ export const NewMessage = ({
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
+      // The compact form has no Send button until there is something to send.
+      if (compact && !composerHasContent()) return;
       if (!isOpenMultiplePublish) sendMail();
     }
   };
@@ -2207,7 +2236,8 @@ export const NewMessage = ({
         compact ? "Message" : replyTo ? "Write your reply here" : "Write your message here"
       }
       autoFocus={Boolean(replyTo) || (compact && Boolean(composePrefill?.subject))}
-      focusToken={replyTo?.id || null}
+      focusToken={`${replyTo?.id || ""}|${draftCursor.loaded}`}
+      cursorFromEnd={draftCursor.fromEnd}
     />
   );
 
@@ -2291,7 +2321,8 @@ export const NewMessage = ({
           gap: "1rem"
         }, compact && {
           // Nothing but rows for the unusual: gone while there are none.
-          flex: "0 1 auto",
+          // They scroll, so they give way before the text and its buttons do.
+          flex: "0 1000 auto",
           minHeight: attachments.length || !subjectIsGiven || !compactSummary ? 56 : 0,
           backgroundColor: "transparent",
           padding: "0 1rem",
@@ -2336,6 +2367,8 @@ export const NewMessage = ({
                   avatarFallback="none"
                 />
               ) : (
+              <>
+              <OverlayBackClose open={fromListOpen} onClose={() => setFromListOpen(false)} enabled={isMobile} />
               <TextField
                 select
                 value={fromName}
@@ -2361,6 +2394,9 @@ export const NewMessage = ({
                   select: {
                     disableUnderline: true,
                     labelId: "qmail-compose-from-label",
+                    open: fromListOpen,
+                    onOpen: () => setFromListOpen(true),
+                    onClose: () => setFromListOpen(false),
                     // The picture only for a name that has one: no letter, no gap.
                     renderValue: selected => {
                       const selectedName = String(selected ?? "");
@@ -2408,6 +2444,7 @@ export const NewMessage = ({
                   );
                 })}
               </TextField>
+              </>
               )}
             </NewMessageAliasContainer>
           </NewMessageInputRow>
@@ -3168,7 +3205,7 @@ export const NewMessage = ({
             ref={barRef}
             sx={composeBarSx}
             data-stacked={barStacked ? "" : undefined}
-            data-filled={hasContent ? "" : undefined}
+            data-filled={hasContent || isTyping ? "" : undefined}
             data-fill={fill}
             // "More" keeps the cursor too; the other buttons there do so already.
             onMouseDown={event => {
@@ -3397,6 +3434,7 @@ export const NewMessage = ({
       )}
       <Modal />
       <DiscardModal />
+      <TooBigModal />
       {isOpenMultiplePublish && (
         <MultiplePublish
           isOpen={isOpenMultiplePublish}

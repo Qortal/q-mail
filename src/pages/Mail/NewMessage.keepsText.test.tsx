@@ -139,6 +139,8 @@ describe('a reply', () => {
       composePrefill: { draftId: 1, draftKey: 'me::carol::reply:msg1', fromName: 'me', toValue: 'carol', toType: 'name' },
     })
     await waitFor(() => expect(view.body()).toBe('Carol, can you answer Bob?'))
+    // Writing goes on where it ended.
+    await waitFor(() => expect((Quill.find(document.querySelector('.ql-container')!) as Quill).getSelection()?.index).toBe(26))
     await wait(500)
     expect(toField().value).toBe('carol')
     expect(Object.keys(drafts())).toEqual(['me::carol::reply:msg1'])

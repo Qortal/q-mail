@@ -7,7 +7,9 @@
  */
 import type { Conversation } from "../../../conversations/conversationIndex";
 import type { ConversationMessage } from "../../../conversations/messages";
+import type { Topic } from "../../../conversations/topics";
 import { replyFromOwnName, withSubjectPrefix } from "../../../utils/mailCompose";
+import { composeDraftKey, draftScopeOf, type ComposeDraftListItem } from "../composeDrafts";
 
 export type ComposePlan =
   | { kind: "reply"; topicKey: string; label: string; replyTo: any; replyAll: boolean }
@@ -71,20 +73,53 @@ export function planReplyTo(conversation: Conversation, message: ConversationMes
   return { kind: "reply", topicKey, label, replyTo, replyAll };
 }
 
-/** Continues `topicKey`, or the newest topic. Null until there is one. */
-export function planReply(conversation: Conversation, topicKey: string | null, ownNames: string[]): ComposePlan | null {
+/** The topic and its messages; the newest topic without a key. */
+function topicIn(conversation: Conversation, topicKey: string | null): { topic: Topic; inTopic: ConversationMessage[] } | null {
   const topic = topicKey === null ? conversation.topics[0] : conversation.topics.find(item => item.key === topicKey);
   if (!topic) return null;
-  const inTopic = conversation.messages.filter(message => conversation.topicOf.get(message.key) === topic.key);
-  const received = [...inTopic].reverse().find(message => !message.mine);
-  if (received) return planReplyTo(conversation, received);
-  const newest = inTopic[inTopic.length - 1];
+  return { topic, inTopic: conversation.messages.filter(message => conversation.topicOf.get(message.key) === topic.key) };
+}
+
+/** Continues a topic with a new mail under its subject. */
+function planSameSubject(conversation: Conversation, topic: Topic, inTopic: ConversationMessage[], ownNames: string[]): Extract<ComposePlan, { kind: "new" }> {
   return {
     ...(planNewTopic(conversation, ownNames) as Extract<ComposePlan, { kind: "new" }>),
     topicKey: topic.key,
     label: topic.label,
-    subject: withSubjectPrefix(newest?.body?.subject, "Re"),
+    subject: withSubjectPrefix(inTopic[inTopic.length - 1]?.body?.subject, "Re"),
     draftScope: `conversation:${conversation.key}:${topic.key}`,
   };
+}
+
+/** Continues `topicKey`, or the newest topic. Null until there is one. */
+export function planReply(conversation: Conversation, topicKey: string | null, ownNames: string[]): ComposePlan | null {
+  const found = topicIn(conversation, topicKey);
+  if (!found) return null;
+  const received = [...found.inTopic].reverse().find(message => !message.mine);
+  return received ? planReplyTo(conversation, received) : planSameSubject(conversation, found.topic, found.inTopic, ownNames);
+}
+
+/**
+ * Goes on with what was written in the topic before: a draft belongs to the
+ * message it answers, and newer mail may have arrived since. `drafts` are
+ * newest first. Null when there is none.
+ */
+export function planDraft(conversation: Conversation, topicKey: string | null, ownNames: string[], drafts: ComposeDraftListItem[]): ComposePlan | null {
+  const found = topicIn(conversation, topicKey);
+  if (!found) return null;
+  const same = planSameSubject(conversation, found.topic, found.inTopic, ownNames);
+  for (const { key, draft } of drafts) {
+    const { fromName, toName, replyTo } = draft;
+    if (draftScopeOf(key) === same.draftScope && key === `${composeDraftKey(fromName, toName)}::${same.draftScope}`) {
+      return { ...same, fromName, to: toName };
+    }
+    const answered = replyTo && found.inTopic.find(message => message.copies.some(row => row.id === replyTo.id));
+    const plan = answered && planReplyTo(conversation, answered);
+    if (!replyTo || plan?.kind !== "reply" || plan.replyTo.id !== replyTo.id || plan.replyAll !== Boolean(draft.replyAll)) continue;
+    // Only where the composer looks for it: a changed From or To has a key of its own.
+    const from = replyFromOwnName(plan.replyTo, ownNames) ?? fromName;
+    if (key === composeDraftKey(from, plan.replyTo.user, replyTo.id, plan.replyAll)) return plan;
+  }
+  return null;
 }
 
