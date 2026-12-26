@@ -58,6 +58,8 @@ interface NewMessageProps {
   messageCallback?: (val: any) => void;
   threadCallback?: (val: any)=> void;
   refreshLatestThreads?: () => void;
+  /** It listens for its open event now (it loads lazily). */
+  onReady?: () => void;
   members: any;
 }
 const maxSize = 25 * 1024 * 1024; // 25 MB in bytes
@@ -67,7 +69,8 @@ export const NewThread = ({
   currentThread,
   isMessage = false,
   messageCallback,
-  threadCallback
+  threadCallback,
+  onReady
 }: NewMessageProps) => {
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [value, setValue] = useState("");
@@ -85,6 +88,8 @@ export const NewThread = ({
   // The MAIL thread header goes out after the post batch succeeds (Bugs #21).
   const pendingThreadHeaderRef = useRef<any>(null);
   const isHydratingDraftRef = useRef(false);
+  // Written since it opened: closing a stored draft untouched leaves it as it is.
+  const changedRef = useRef(false);
   // The quote Reply opened the composer with: a stored draft is loaded
   // together with it, and on its own it is not worth a draft.
   const replyQuoteRef = useRef("");
@@ -176,6 +181,7 @@ export const NewThread = ({
   useEffect(() => {
     if (!isOpen || !draftKey || !user?.address || isHydratingDraftRef.current) return;
     if (attachments.length) answerStartedRef.current = true;
+    changedRef.current = true;
     const timeout = window.setTimeout(saveDraft, 350);
     return () => window.clearTimeout(timeout);
   }, [attachments.length, draftKey, isOpen, saveDraft, user?.address]);
@@ -183,7 +189,7 @@ export const NewThread = ({
   const { Modal: TooBigModal, showModal: showTooBigModal } = useConfirmationModal(TOO_BIG_QUESTION);
   /** The X, Escape or a click beside it: asks when no draft keeps the text. */
   const requestClose = async () => {
-    if (!saveDraft() && !(await showTooBigModal())) return;
+    if (changedRef.current && !saveDraft() && !(await showTooBigModal())) return;
     closeModal();
   };
 
@@ -222,6 +228,7 @@ export const NewThread = ({
     setSubject("");
     setValue("");
     replyQuoteRef.current = "";
+    changedRef.current = false;
     setIsOpen(false);
   };
 
@@ -254,6 +261,8 @@ export const NewThread = ({
       unsubscribeFromEvent("openNewThreadMessageModal", openModalPostFromEvent);
     };
   }, [openModalPostFromEvent]);
+
+  useEffect(() => onReady?.(), [onReady]);
 
   async function publishQDNResource() {
     let name: string = "";
@@ -485,7 +494,9 @@ export const NewThread = ({
           // });
         }
 
-        closeModal();
+        // Hub can still say no: then the draft has the post, or, when it has
+        // no room for it, the composer stays open.
+        if (!changedRef.current || saveDraft()) closeModal();
       }
     } catch (error: any) {
       let notificationObj = null;

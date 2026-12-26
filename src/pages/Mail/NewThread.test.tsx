@@ -42,7 +42,7 @@ function mount() {
   render(
     <Provider store={store}>
       <HubThemeProvider storageKey={THEME_STORAGE_KEY} config={themeConfig}>
-        <NewThread isMessage groupInfo={GROUP} currentThread={THREAD} members={{}} />
+        <NewThread isMessage groupInfo={GROUP} currentThread={THREAD} members={{ me: { publicKey: 'key' } }} />
       </HubThemeProvider>
     </Provider>
   )
@@ -126,6 +126,30 @@ describe('a post the browser has no room for', () => {
     } finally {
       full.mockRestore()
     }
+  })
+})
+
+describe('a stored post', () => {
+  it('stays as it is when it is opened and closed untouched', async () => {
+    const files = [{ name: 'a.pdf', size: 3, type: null }]
+    storeDraft('<p>See the plan</p>', { attachments: files })
+    const before = JSON.stringify(drafts())
+    mount()
+    reply()
+    await screen.findByText('Post Message')
+    await wait(500)
+    await closeComposer()
+    expect(JSON.stringify(drafts())).toBe(before)
+  })
+
+  it('is kept until Hub has published it', async () => {
+    mount()
+    reply()
+    await screen.findByText('Post Message')
+    act(() => void editor().insertText(0, 'Straight away', 'user'))
+    fireEvent.keyDown(document.querySelector('.ql-editor')!, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(screen.queryByText('Post Message')).toBeNull())
+    expect(drafts()[key].value).toContain('Straight away')
   })
 })
 
