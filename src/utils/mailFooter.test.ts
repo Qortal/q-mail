@@ -14,6 +14,7 @@ import {
   normalizeMailFooter,
   readMailFooter,
   swapFooterInBody,
+  footerLengthIn,
   writeMailFooter,
 } from './mailFooter'
 
@@ -190,5 +191,13 @@ describe('footer blocks in the body', () => {
     expect(swapFooterInBody(forward, '<p>Simon</p><p><br></p>', '<p>W</p><p><br></p>', 'forward', false)).toBe(
       '<p>FYI</p><p>W</p><p><br></p><p>---------- Forwarded message ---------</p><blockquote>Simon</blockquote>'
     )
+  })
+
+  it('counts the footer as the editor does', () => {
+    const footer = '<p>Simon &amp; co</p><p><br></p><p>W</p>'
+    // "Simon & co\n" + "\n" + "W\n"
+    expect(footerLengthIn(`<p>Hi</p>${footer}`, footer)).toBe(14)
+    expect(footerLengthIn('<p>Hi</p>', footer)).toBe(0)
+    expect(footerLengthIn('<p>Hi</p>', '')).toBe(0)
   })
 })

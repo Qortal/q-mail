@@ -154,8 +154,7 @@ export const NewThread = ({
           type: item?.file?.type || null,
         }));
       }
-      saveComposeDraft(address, draftKey, draft);
-      setDraftSavedAt(updatedAt);
+      setDraftSavedAt(saveComposeDraft(address, draftKey, draft) ? updatedAt : null);
     }, 350);
     return () => window.clearTimeout(timeout);
   }, [

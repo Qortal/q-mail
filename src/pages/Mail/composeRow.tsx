@@ -40,7 +40,8 @@ export const composeBarSx = (theme: Theme) => ({
     display: "flex",
     flexDirection: "column",
     flex: "0 1 auto",
-    minHeight: BUTTON + 2 * EDGE,
+    // Never lower than its buttons (over texteditor.css, which allows 0).
+    minHeight: `${BUTTON + 2 * EDGE}px !important`,
     transition: `min-height ${MOVE}`,
   },
   "& .ql-container.ql-snow": { flex: "1 1 auto", height: "auto", minHeight: 0, display: "flex", flexDirection: "column", borderRadius: FIELD_RADIUS, backgroundColor: "var(--qmail-compose-surface)" },
@@ -69,7 +70,7 @@ export const composeBarSx = (theme: Theme) => ({
   },
   "&[data-filled] .ql-editor": { paddingRight: `${2 * BUTTON + 6}px !important` },
   "&[data-stacked]": {
-    "& .quill": { minHeight: 2 * BUTTON + 2 * EDGE },
+    "& .quill": { minHeight: `${2 * BUTTON + 2 * EDGE}px !important` },
     "& .ql-editor": { paddingLeft: `${BUTTON + 6}px !important`, paddingRight: `${BUTTON + 6}px !important` },
     "& .ql-editor.ql-blank::before": { left: BUTTON + 6 },
   },

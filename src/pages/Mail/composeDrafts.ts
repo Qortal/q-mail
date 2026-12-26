@@ -254,20 +254,24 @@ function notifyChanged(address: string): void {
   }
 }
 
-export function writeComposeDrafts(address: string, drafts: Record<string, StoredComposeDraft>): void {
+/** False when the browser did not store them (no room left, private mode): what was stored before is still there. */
+export function writeComposeDrafts(address: string, drafts: Record<string, StoredComposeDraft>): boolean {
+  let stored = true;
   try {
     localStorage.setItem(getComposeDraftsStorageKey(address), JSON.stringify(drafts));
   } catch {
-    // Ignore storage failures (quota, private mode).
+    stored = false;
   }
   notifyChanged(address);
+  return stored;
 }
 
-export function saveComposeDraft(address: string, key: string, draft: StoredComposeDraft): void {
-  if (!address || !key) return;
+/** False when it could not be stored. */
+export function saveComposeDraft(address: string, key: string, draft: StoredComposeDraft): boolean {
+  if (!address || !key) return false;
   const drafts = readComposeDrafts(address);
   drafts[key] = draft;
-  writeComposeDrafts(address, drafts);
+  return writeComposeDrafts(address, drafts);
 }
 
 /** Removes one draft. Returns true when something was deleted. */
