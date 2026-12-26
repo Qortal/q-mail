@@ -327,6 +327,7 @@ function Feed(props: FeedProps) {
     [loadedPart, messages, pages, shownTopic, topicOf]
   );
   // Not the ones peers are asked for again: those can take a minute.
+  const shownAtFirst = useRef(shown);
   const loading = loadedPart.some(message => !message.status || message.status === "loading");
   const locked = messages.some(message => !message.body);
 
@@ -402,10 +403,15 @@ function Feed(props: FeedProps) {
     scroller.scrollTop = scroller.scrollHeight;
     setShowJump(false);
   }, []);
-  useLayoutEffect(toEnd, [shownTopic, toEnd]);
+  // Not when the topic on show only turns out to have another key.
+  const showsAll = shownTopic === null;
+  useLayoutEffect(toEnd, [showsAll, topic, toEnd]);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
-    const message = view && scroller && Array.from(scroller.querySelectorAll<HTMLElement>("[data-message]")).find(node => node.dataset.message === view.message);
+    if (!view || !scroller) return;
+    // It may have been archived: then the one after it.
+    const key = shownAtFirst.current.find(item => item.key === view.message || item.createdAt > view.at)?.key;
+    const message = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message]")).find(node => node.dataset.message === key);
     if (!message) return;
     const place = message.getBoundingClientRect();
     const frame = scroller.getBoundingClientRect();
@@ -479,7 +485,7 @@ function Feed(props: FeedProps) {
   };
   const closeComposer = useCallback(() => setComposer(null), []);
 
-  const viewNow = (message: ConversationMessage) => ({ archived: isArchive, topic, since, pages, message: message.key });
+  const viewNow = (message: ConversationMessage) => ({ archived: isArchive, topic, since, pages, message: message.key, at: message.createdAt });
   latest.current = { ...props, compose, leaving, viewNow };
   // The bubbles get one object for good, so typing or a new mail doesn't redraw them.
   const actions = useMemo<BubbleActions>(() => {

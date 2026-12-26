@@ -3804,6 +3804,14 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     : activeAliasInboxName
     ? "alias-inbox"
     : null;
+  // Back has already left the composer's entry: a question is asked once there
+  // is an entry for it again (as in useComposerCloseGuard). Before
+  // usePhoneBackClose, so it can't run in the pass that asks for the new entry.
+  useEffect(() => {
+    if (!asksAfterBackRef.current || subPaneOf(location.state) !== phoneSubPaneKey) return;
+    asksAfterBackRef.current = false;
+    conversationComposer?.leave();
+  }, [conversationComposer, location, phoneSubPaneKey]);
   usePhoneBackClose({
     enabled: isOnePane,
     activeKey: phoneSubPaneKey,
@@ -3830,13 +3838,6 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       }
     },
   });
-  // Back has already left the composer's entry: a question is asked once there
-  // is an entry for it again (as in useComposerCloseGuard).
-  useEffect(() => {
-    if (!asksAfterBackRef.current || subPaneOf(location.state) !== phoneSubPaneKey) return;
-    asksAfterBackRef.current = false;
-    conversationComposer?.leave();
-  }, [conversationComposer, location, phoneSubPaneKey]);
 
   // ---- wide views (take the place of list + reading) -----------------------
   let wide: React.ReactNode | null = null;

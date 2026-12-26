@@ -79,7 +79,8 @@ export function refreshPins(pins: TopicPin[], source: Source): TopicPin[] {
     // A reply with a subject of its own counts as that topic until the mail it
     // answers is decrypted: don't follow it there.
     const start = threadStart(known, byKey, source);
-    if (start.isLocked && threadStart(newest[0], byKey, source).key !== start.key) return pin;
+    const newestStart = threadStart(newest[0], byKey, source);
+    if ((start.isLocked || newestStart.isLocked) && newestStart.key !== start.key) return pin;
     changed = true;
     return Array.from(new Set([newest[0], pin[0], ...newest, ...pin])).slice(0, PIN_MESSAGES);
   });

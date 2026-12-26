@@ -85,4 +85,15 @@ describe('pinned topics', () => {
     }
     expect(writes).toBe(2)
   })
+
+  it('does not follow a reply that only seems to be in its topic until what it answers is read', () => {
+    const mail = (first: string, reply: string) => {
+      const made = source(first, 'b1:budget', reply)
+      made.messages.find(message => message.key === 'x').parentKey = 't1'
+      return made
+    }
+    const pins = [['b1']]
+    expect(refreshPins(pins, mail('t1', 'x:budget'))).toBe(pins)
+    expect(refreshPins(pins, mail('t1:trip', 'x:trip'))).toBe(pins)
+  })
 })

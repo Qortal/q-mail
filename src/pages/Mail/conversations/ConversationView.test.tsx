@@ -200,7 +200,8 @@ describe('the open conversation', () => {
     const second = renderFeed(open)
     expect(screen.getByRole('button', { name: 'Trip · 1' }).getAttribute('aria-pressed')).toBe('true')
     second.unmount()
-    renderFeed({ ...open, token: 2 })
+    // Opened again from the list, it starts over.
+    renderFeed({ ...opened('alice'), token: 2 })
     expect(screen.getByRole('button', { name: 'All · 3' }).getAttribute('aria-pressed')).toBe('true')
   })
 

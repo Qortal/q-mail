@@ -27,7 +27,7 @@ export interface OpenConversation {
   /** Opens on what is archived of it. */
   archived?: boolean;
   /** Where the reader was when the full message was opened, to come back to. */
-  view?: { archived: boolean; topic: PickedTopic | null; since: number; pages: number; message: string };
+  view?: { archived: boolean; topic: PickedTopic | null; since: number; pages: number; message: string; at: number };
   /** Its key once `message` is decrypted: from then on it stays this one. */
   settled?: string;
 }
