@@ -20,7 +20,7 @@ import { mockQortalAction } from '../../test/setup'
 import { resetNameCache } from '../../utils/nameCache'
 import { NewMessage } from './NewMessage'
 import { readComposeDrafts } from './composeDrafts'
-import { useComposerCloseGuard, useComposerSecondEntryBack } from './useComposerCloseGuard'
+import { useComposerCloseGuard } from './useComposerCloseGuard'
 
 // jsdom has no layout; Quill asks for the caret's place when it takes focus.
 Range.prototype.getBoundingClientRect = () => new DOMRect()
@@ -34,7 +34,6 @@ function Page({ phone, forwardInfo = null }: { phone: boolean; forwardInfo?: any
   const { closeGuardRef, backKey, closeComposer, closeComposerOnBack } = useComposerCloseGuard()
   const close = () => setComposing(false)
   usePhoneBackClose({ enabled: phone, activeKey: composing ? backKey : null, onBack: () => closeComposerOnBack(close) })
-  useComposerSecondEntryBack(phone && composing ? backKey : null, () => closeComposerOnBack(close))
   const navigate = useNavigate()
   return (
     <>

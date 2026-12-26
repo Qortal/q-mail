@@ -29,7 +29,11 @@ const NewMessage = lazyNamed(() => import("../NewMessage"), "NewMessage");
 const ignore = () => undefined;
 
 /** Closes the composer, then does `then`. Asks first when attached files, or text no draft can keep, would be lost. */
-export type LeaveComposer = (then?: () => void) => void;
+export interface LeaveComposer {
+  (then?: () => void): void;
+  /** Whether it would ask first. */
+  asks: () => boolean;
+}
 
 /** What was pressed to open the composer. */
 export type StartWith = "text" | "files" | "format";
@@ -48,7 +52,7 @@ interface OpenComposerProps {
   ownNames: string[];
   /** The mail was sent or discarded, or the composer may go. */
   onClose: () => void;
-  /** Told how to leave this composer, again after each "Keep writing", and null when it is gone. */
+  /** Told how to leave this composer, and null when it is gone. */
   onLeaveChange: (leave: LeaveComposer | null) => void;
 }
 
@@ -84,9 +88,8 @@ export function OpenComposer({ plan, startWith, onePane, topics, shownTopic, onP
     cancelLabel: "Keep writing",
   });
   const guard = useRef<ComposerCloseGuard | null>(null);
-  const [stayed, setStayed] = useState(0);
-  const leave = useCallback<LeaveComposer>(
-    then => {
+  const leave = useCallback(
+    (then?: () => void) => {
       const go = () => {
         onClose();
         then?.();
@@ -95,15 +98,14 @@ export function OpenComposer({ plan, startWith, onePane, topics, shownTopic, onP
       const losesText = guard.current?.wouldLoseText();
       if (!losesText && !files.current) return go();
       const asked = losesText ? guard.current!.confirmDiscard() : askAboutFiles();
-      void asked.then(confirmed => (confirmed ? go() : setStayed(count => count + 1)));
+      void asked.then(confirmed => confirmed && go());
     },
     [askAboutFiles, onClose]
   );
   useEffect(() => {
-    void stayed;
-    onLeaveChange(then => leave(then));
+    onLeaveChange(Object.assign((then?: () => void) => leave(then), { asks: () => Boolean(guard.current?.wouldLoseText()) || files.current > 0 }));
     return () => onLeaveChange(null);
-  }, [leave, onLeaveChange, stayed]);
+  }, [leave, onLeaveChange]);
   const followed = useRef(shownTopic);
   useEffect(() => {
     if (followed.current === shownTopic) return;

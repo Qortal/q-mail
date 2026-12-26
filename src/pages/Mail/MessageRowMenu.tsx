@@ -21,6 +21,8 @@ import DeleteOutlineIcon from "@mui/icons-material/DeleteOutlineOutlined";
 import UnfoldMoreOutlinedIcon from "@mui/icons-material/UnfoldMoreOutlined";
 import UnfoldLessOutlinedIcon from "@mui/icons-material/UnfoldLessOutlined";
 import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined";
+import PushPinIcon from "@mui/icons-material/PushPin";
+import PushPinOutlinedIcon from "@mui/icons-material/PushPinOutlined";
 import AttachFileOutlinedIcon from "@mui/icons-material/AttachFileOutlined";
 import { BottomSheetMenu } from "../../components/common/BottomSheetMenu";
 import type { MenuPoint } from "../../hooks/useContextMenuTrigger";
@@ -35,6 +37,8 @@ const ICONS: Record<RowMenuActionId, ReactNode> = {
   markUnread: <MarkEmailUnreadOutlinedIcon fontSize="small" />,
   archive: <ArchiveOutlinedIcon fontSize="small" />,
   unarchive: <UnarchiveOutlinedIcon fontSize="small" />,
+  pin: <PushPinOutlinedIcon fontSize="small" />,
+  unpin: <PushPinIcon fontSize="small" />,
   select: <CheckBoxOutlineBlankOutlinedIcon fontSize="small" />,
   deselect: <CheckBoxOutlinedIcon fontSize="small" />,
   delete: <DeleteOutlineIcon fontSize="small" />,

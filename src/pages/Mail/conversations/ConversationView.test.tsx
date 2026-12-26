@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import Quill from 'quill'
 import { HubThemeProvider } from '../../../hub-theme'
 import { THEME_STORAGE_KEY, themeConfig } from '../../../theme/qplus-theme'
-import { mockFetchRoute, mockQortalAction, qortalCalls } from '../../../test/setup'
+import { fetchedUrls, mockFetchRoute, mockQortalAction, qortalCalls } from '../../../test/setup'
 import { store } from '../../../state/store'
 import { addUser } from '../../../state/features/authSlice'
 import { setReadState, markRead } from '../../../state/features/mailSlice'
@@ -14,6 +14,7 @@ import { createConversationIndexer } from '../../../conversations/conversationIn
 import { conversationKey } from '../../../conversations/participants'
 import { base64ToUint8Array, uint8ArrayToObject } from '../../../utils/toBase64'
 import { resetNameCache } from '../../../utils/nameCache'
+import { resetPinnedTopicsSession } from '../../../utils/pinnedTopics'
 import { resetEarlierMessagesCache } from '../earlierMessages'
 import { NewMessage } from '../NewMessage'
 import { seedBody } from './bodyStore'
@@ -80,6 +81,7 @@ const bubbles = () => screen.getAllByRole('article').map(node => node.textConten
 
 beforeEach(() => {
   resetConversations()
+  resetPinnedTopicsSession()
   resetEarlierMessagesCache()
   resetNameCache()
   store.dispatch(addUser({ name: 'me', address, names: OWN.map(name => ({ name })) } as any))
@@ -184,6 +186,22 @@ describe('the open conversation', () => {
     expect(screen.getByRole('button', { name: 'Message in Lunch' })).toBeTruthy()
     fireEvent.click(chip(/^All/))
     expect(bubbles()).toHaveLength(3)
+  })
+
+  it('is back on the same topic after the full message', async () => {
+    setUp(chat)
+    const open = opened('alice')
+    const first = renderFeed(open)
+    fireEvent.click(screen.getByRole('button', { name: 'Trip · 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for this message' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /full message/i }))
+    expect(first.props.onOpenFull).toHaveBeenCalled()
+    first.unmount()
+    const second = renderFeed(open)
+    expect(screen.getByRole('button', { name: 'Trip · 1' }).getAttribute('aria-pressed')).toBe('true')
+    second.unmount()
+    renderFeed({ ...open, token: 2 })
+    expect(screen.getByRole('button', { name: 'All · 3' }).getAttribute('aria-pressed')).toBe('true')
   })
 
   it('marks what it shows read once, so Mark as unread stays', async () => {
@@ -622,6 +640,144 @@ describe('archiving topics', () => {
   })
 })
 
+describe('pinned topics', () => {
+  const chips = () => within(screen.getByRole('group', { name: 'Topics' })).getAllByRole('button').map(node => (node.textContent || '').replace(/^Pinned/, '* '))
+  const stored = () => localStorage.getItem(`qmail_pinned_topics_${address}`)
+
+  it('go to the front, stay there with newer mail elsewhere, and can be let go', async () => {
+    setUp(chat)
+    const { unmount } = renderFeed(opened('alice'))
+    expect(chips().slice(2)).toEqual(['Trip · 1', 'Lunch · 2'])
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Lunch · 2' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin topic' }))
+    expect(chips().slice(2)).toEqual(['* Lunch · 2', 'Trip · 1'])
+    // The names of topics are not written down.
+    expect(stored()).toBe('[["me|second","alice|first"]]')
+    unmount()
+    setUp([...chat, { from: 'alice', to: ['me'], at: start + 2 * DAY, subject: 'Trip', send: 'fourth' }])
+    renderFeed(opened('alice'))
+    expect(chips().slice(2)).toEqual(['* Lunch · 2', 'Trip · 2'])
+    fireEvent.click(screen.getByRole('button', { name: /Lunch · 2/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin topic', pressed: true }))
+    expect(chips().slice(2)).toEqual(['Trip · 2', 'Lunch · 2'])
+    expect(stored()).toBeNull()
+  })
+
+  it('has the topic pinned last first', () => {
+    setUp(chat)
+    renderFeed(opened('alice'))
+    for (const name of ['Trip · 1', 'Lunch · 2']) {
+      fireEvent.click(screen.getByRole('button', { name }))
+      fireEvent.click(screen.getByRole('button', { name: 'Pin topic' }))
+    }
+    expect(chips().slice(2)).toEqual(['* Lunch · 2', '* Trip · 1'])
+  })
+
+  it('keeps the pin while the topic is in the archive', () => {
+    localStorage.setItem(`qmail_pinned_topics_${address}`, '[["me|second","alice|first"]]')
+    setUp(chat, ['first', 'second'])
+    renderFeed(opened('alice'))
+    expect(chips().slice(2)).toEqual(['Trip · 1', 'Archived · 2'])
+    expect(screen.queryByRole('button', { name: 'Pin topic' })).toBeNull()
+    act(() => setUp(chat))
+    expect(chips().slice(2)).toEqual(['* Lunch · 2', 'Trip · 1'])
+  })
+
+  it('finds a pinned topic that is further back than what is loaded', async () => {
+    const old: Fixture = { from: 'alice', to: ['me'], at: start - DAY, subject: 'Old plan', send: 'old', html: '<p>The old plan</p>' }
+    const many = Array.from({ length: 40 }, (_, i): Fixture => ({ from: 'alice', to: ['me'], at: start + i, subject: 'Lunch', send: `m${i}` }))
+    localStorage.setItem(`qmail_pinned_topics_${address}`, '[["alice|old"]]')
+    setUp([{ ...old, locked: true }, ...many])
+    renderFeed(opened('alice'))
+    await waitFor(() => expect(JSON.stringify([fetchedUrls(), qortalCalls()])).toContain('_mail_old'))
+    act(() => setUp([old, ...many]))
+    expect(chips().slice(2)).toEqual(['* Old plan · 1', 'Lunch · 40'])
+    expect(screen.queryByText('The old plan')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Old plan/ }))
+    expect(bubbles()).toHaveLength(1)
+    expect(screen.getByText('The old plan')).toBeTruthy()
+  })
+
+  it('says when a topic further back may have newer mail, and looks for it', () => {
+    const lunch = (at: number, send: string, locked = false): Fixture => ({ from: 'alice', to: ['me'], at: start + at, subject: 'Lunch', send, locked })
+    const many = Array.from({ length: 40 }, (_, i): Fixture => ({ from: 'alice', to: ['me'], at: start + 100 + i, subject: 'Trip', send: `m${i}` }))
+    localStorage.setItem(`qmail_pinned_topics_${address}`, '[["alice|one"]]')
+    setUp([lunch(1, 'one'), lunch(2, 'two', true), ...many])
+    renderFeed(opened('alice'))
+    expect(screen.queryByText(/may have newer messages/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Lunch/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Look for them' }))
+    act(() => setUp([lunch(1, 'one'), lunch(2, 'two'), ...many]))
+    expect(bubbles()).toHaveLength(2)
+    expect(screen.queryByText(/may have newer messages/)).toBeNull()
+  })
+
+  it('stays on a topic that turns out to be another one, and can always be unpinned', () => {
+    const mails: Fixture[] = [
+      { from: 'alice', to: ['me'], at: start, subject: 'Budget', send: 'b1', locked: true },
+      { from: 'alice', to: ['me'], at: start + 1, subject: 'New figures', send: 'b2', reply: 'b1' },
+      { from: 'alice', to: ['me'], at: start + 2, subject: 'Trip', send: 't1' },
+    ]
+    setUp(mails)
+    renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'New figures · 1+' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin topic' }))
+    act(() => setUp(mails.map(m => ({ ...m, locked: false }))))
+    expect(screen.getByRole('button', { name: /Budget · 2/, pressed: true })).toBeTruthy()
+    expect(bubbles()).toHaveLength(2)
+    act(() => setUp(mails.map(m => ({ ...m, locked: false })), ['t1']))
+    expect(chips()).toContain('* Budget · 2')
+    fireEvent.click(screen.getByRole('button', { name: 'Pin topic', pressed: true }))
+    expect(stored()).toBeNull()
+  })
+
+  it('has messages to show once the newest ones were all archived', () => {
+    const many = Array.from({ length: 70 }, (_, i): Fixture => ({ from: 'alice', to: ['me'], at: start + i, subject: i < 35 ? 'Early' : 'Late', send: `m${i}` }))
+    setUp(many)
+    renderFeed(opened('alice'))
+    act(() => setUp(many, many.slice(35).map(m => m.send)))
+    expect(bubbles()).toHaveLength(30)
+  })
+})
+
+describe('sliding the topics', () => {
+  it('follows the mouse, and the click at the end picks nothing', () => {
+    setUp(chat)
+    renderFeed(opened('alice'))
+    const bar = screen.getByRole('group', { name: 'Topics' })
+    Object.defineProperties(bar, { scrollWidth: { value: 900 }, clientWidth: { value: 300 } })
+    const trip = screen.getByRole('button', { name: 'Trip · 1' })
+    // jsdom has no PointerEvent of its own.
+    const pointer = (type: string, clientX: number, buttons: number, pointerType = 'mouse') =>
+      fireEvent(trip, Object.assign(new MouseEvent(type, { bubbles: true, clientX, buttons, button: 0 }), { pointerId: 1, pointerType }))
+    pointer('pointerdown', 200, 1)
+    pointer('pointermove', 198, 1)
+    expect(bar.scrollLeft).toBe(0)
+    pointer('pointerup', 198, 0)
+    fireEvent.click(trip)
+    expect(trip.getAttribute('aria-pressed')).toBe('true')
+
+    const all = screen.getByRole('button', { name: 'All · 3' })
+    pointer('pointerdown', 200, 1)
+    pointer('pointermove', 120, 1)
+    expect(bar.scrollLeft).toBe(80)
+    expect(bar.hasAttribute('data-sliding')).toBe(true)
+    pointer('pointerup', 120, 0)
+    fireEvent.click(all)
+    expect(bar.hasAttribute('data-sliding')).toBe(false)
+    expect(all.getAttribute('aria-pressed')).toBe('false')
+    // Only that one click.
+    fireEvent.click(all)
+    expect(all.getAttribute('aria-pressed')).toBe('true')
+
+    // A finger scrolls the row by itself.
+    const left = bar.scrollLeft
+    pointer('pointerdown', 200, 1, 'touch')
+    pointer('pointermove', 100, 1, 'touch')
+    expect(bar.scrollLeft).toBe(left)
+  })
+})
+
 describe('moves that take a while', () => {
   const locked: Fixture = { ...chat[0], at: start - DAY, send: 'old', locked: true }
   const idOf = (send: string) => ({ id: rows.find(row => row.id.endsWith(`_${send}`))!.id })
@@ -736,6 +892,71 @@ describe('the slim composer', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Reply in Lunch' })).toBeTruthy())
     expect(view.container.querySelector('.ql-editor')?.textContent).toBe('')
     expect(localStorage.getItem(`qmail_compose_drafts_${address}`)).toContain('About the trip')
+  })
+
+  it('goes on with a draft where it ended, also after newer mail arrived in the topic', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    let editor = await editorOf(view.container)
+    act(() => void (Quill.find(editor) as Quill).insertText(0, 'Hello wor', 'user'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft' }))
+    act(() => setUp([...chat, { from: 'alice', to: ['me'], at: start + 2 * DAY, subject: 'Re: Trip', send: 'fourth' }]))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    editor = await editorOf(view.container)
+    await waitFor(() => expect(editor.textContent).toContain('Hello wor'))
+    await waitFor(() => expect((Quill.find(editor) as Quill).getSelection()?.index).toBe(9))
+    // An answer to one message in particular starts empty.
+    fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft' }))
+    fireEvent.click(screen.getAllByRole('button', { name: /^Reply/ }).at(-1)!)
+    editor = await editorOf(view.container)
+    expect(editor.textContent).not.toContain('Hello wor')
+  })
+
+  it('sends nothing while there is nothing to send', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    const editor = await editorOf(view.container)
+    fireEvent.keyDown(editor.querySelector('.ql-editor')!, { key: 'Enter', ctrlKey: true })
+    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 50))))
+    expect(qortalCalls('PUBLISH_MULTIPLE_QDN_RESOURCES')).toEqual([])
+  })
+
+  it('shows Send while a phone keyboard still composes the first word', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    const root = (await editorOf(view.container)).querySelector<HTMLElement>('.ql-editor')!
+    fireEvent.compositionStart(root)
+    root.querySelector('p')!.textContent = 'Okay'
+    fireEvent(root, new InputEvent('input', { bubbles: true, isComposing: true }))
+    expect(view.container.querySelector('[data-filled]')).toBeTruthy()
+  })
+
+  it('asks before text is lost that the browser has no room for', async () => {
+    setUp(chat)
+    const view = renderFeed(opened('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Message in Trip' }))
+    const editor = await editorOf(view.container)
+    act(() => void (Quill.find(editor) as Quill).insertText(0, 'Before', 'user'))
+    await waitFor(() => expect(localStorage.getItem(`qmail_compose_drafts_${address}`)).toContain('Before'))
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    try {
+      act(() => void (Quill.find(editor) as Quill).insertText(6, ' and a long story', 'user'))
+      fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft' }))
+      expect(await screen.findByText('Close without keeping this message?')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+      expect(editor.textContent).toContain('Before and a long story')
+      fireEvent.click(screen.getByRole('button', { name: 'Close and keep the draft', hidden: true }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Close anyway' }))
+      await waitFor(() => expect(view.container.querySelector('.ql-container')).toBeNull())
+    } finally {
+      full.mockRestore()
+    }
+    expect(localStorage.getItem(`qmail_compose_drafts_${address}`)).toContain('Before')
   })
 
   it('ignores the topic that is ticked already', async () => {
