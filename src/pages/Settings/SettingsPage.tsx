@@ -44,6 +44,7 @@ import { FooterSettings } from './FooterSettings';
 import { InboxNamesSettings } from './InboxNamesSettings';
 import { SETTINGS_PATH } from './settingsPath';
 import { registerBackLayer } from '../../layout/backStack';
+import { OVERLAY_STATE_KEY } from '../../layout/OverlayBackClose';
 
 export { SETTINGS_PATH };
 export const APP_VERSION: string = packageJson.version;
@@ -194,7 +195,10 @@ export function SettingsPage() {
     const background = (location.state as { backgroundLocation?: Location } | null)?.backgroundLocation;
     // Replace the Settings entry rather than push mail on top of it, so
     // hardware Back afterwards does not bring Settings back (pitfall 8).
-    navigate(background ?? '/', { replace: true });
+    // With its state, or the open pane would take this for Back and close;
+    // without the menu that Settings was opened from.
+    const state = background?.state ? { ...background.state, [OVERLAY_STATE_KEY]: undefined } : undefined;
+    navigate(background ?? '/', { replace: true, state });
   };
   // A swipe back leaves Settings as its Back arrow does (SwipeBack).
   const goBackRef = useRef(goBack);

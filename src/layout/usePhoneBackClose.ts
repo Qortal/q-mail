@@ -24,7 +24,7 @@
 import { useContext, useEffect, useRef } from 'react';
 import { UNSAFE_NavigationContext, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { registerBackLayer } from './backStack';
-import { OVERLAY_STATE_KEY } from './OverlayBackClose';
+import { OVERLAY_STATE_KEY, openOverlayOf } from './OverlayBackClose';
 
 export const BACK_STATE_KEY = 'qmailSubPane';
 
@@ -87,7 +87,7 @@ export function usePhoneBackClose({ enabled, activeKey, onBack }: Options): void
       return;
     }
     // Back in an open sheet or dialog closes that only.
-    if (lastActionRef.current() === 'POP' && subPaneOf(previous.state) !== null && !hasOverlay(previous.state) && !hasOverlay(location.state)) onBackRef.current();
+    if (lastActionRef.current() === 'POP' && subPaneOf(previous.state) !== null && !hasOverlay(previous.state) && !openOverlayOf(location.state)) onBackRef.current();
   }, [enabled, location, navigationType]);
 
   // A swipe back closes the open sub-pane, as Back does (SwipeBack).
@@ -103,9 +103,14 @@ export function usePhoneBackClose({ enabled, activeKey, onBack }: Options): void
     const entryKey = subPaneOf(current.state);
     const path = current.pathname + current.search + current.hash;
     const state = current.state && typeof current.state === 'object' ? { ...(current.state as Record<string, unknown>) } : {};
-    // An overlay that went together with the pane has just taken its id off.
+    // An overlay that came or went together with the pane has just put its id
+    // on the entry, or taken it off.
     const real = (navigator as { location?: { state: unknown } }).location;
-    if (real && !hasOverlay(real.state)) delete state[OVERLAY_STATE_KEY];
+    if (real) {
+      delete state[OVERLAY_STATE_KEY];
+      const overlay = openOverlayOf(real.state);
+      if (overlay) state[OVERLAY_STATE_KEY] = overlay;
+    }
     if (activeKey) {
       if (entryKey === activeKey) return;
       // A different sub-pane replaces the entry rather than stacking another.
@@ -113,7 +118,7 @@ export function usePhoneBackClose({ enabled, activeKey, onBack }: Options): void
       return;
     }
     if (entryKey !== null) {
-      navigate(path, { replace: true, state: withoutSubPane(current.state) });
+      navigate(path, { replace: true, state: withoutSubPane(state) });
     }
   }, [activeKey, enabled, navigate, navigator]);
 }

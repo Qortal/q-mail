@@ -3,7 +3,7 @@ import { act, render } from '@testing-library/react'
 import { useState } from 'react'
 import { BrowserRouter, MemoryRouter, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
 import { OVERLAY_STATE_KEY, OverlayBackClose } from './OverlayBackClose'
-import { BACK_STATE_KEY } from './usePhoneBackClose'
+import { BACK_STATE_KEY, usePhoneBackClose } from './usePhoneBackClose'
 import { topBackLayer } from './backStack'
 
 let navigateFn: ReturnType<typeof useNavigate> = () => {}
@@ -128,5 +128,80 @@ describe('OverlayBackClose', () => {
 
   it('does nothing outside a router', () => {
     expect(() => render(<OverlayBackClose open onClose={() => {}} />)).not.toThrow()
+  })
+
+  describe('one on top of another, rendered at a given location as in App', () => {
+    let set: (open: { a: boolean; b: boolean }) => void = () => {}
+    const closed: string[] = []
+    let pane = 0
+    function Page() {
+      const [open, setOpen] = useState({ a: false, b: false })
+      set = setOpen
+      navigateFn = useNavigate()
+      lastState = useLocation().state
+      usePhoneBackClose({ enabled: true, activeKey: 'message', onBack: () => { pane += 1 } })
+      const close = (name: 'a' | 'b') => () => {
+        closed.push(name)
+        setOpen(previous => ({ ...previous, [name]: false }))
+      }
+      return (
+        <>
+          <OverlayBackClose open={open.a} onClose={close('a')} />
+          <OverlayBackClose open={open.b} onClose={close('b')} />
+        </>
+      )
+    }
+    function App() {
+      return (
+        <Routes location={useLocation()}>
+          <Route path="*" element={<Page />} />
+        </Routes>
+      )
+    }
+    const back = () => act(() => navigateFn(-1))
+    const start = () => {
+      closed.length = 0
+      pane = 0
+      render(<MemoryRouter><App /></MemoryRouter>)
+      act(() => set({ a: true, b: false }))
+      act(() => set({ a: true, b: true }))
+      expect(closed).toEqual([])
+    }
+
+    it('Back closes the top one, then the one below, then the pane', () => {
+      start()
+      back()
+      expect(closed).toEqual(['b'])
+      back()
+      expect(closed).toEqual(['b', 'a'])
+      expect(pane).toBe(0)
+      back()
+      expect(pane).toBe(1)
+    })
+
+    it('Back closes the lower one at once after the top one was closed with its button', () => {
+      start()
+      act(() => set({ a: true, b: false }))
+      back()
+      expect(closed).toEqual(['a'])
+      expect(pane).toBe(0)
+    })
+
+    it('leaves no dead Back after both were closed with their buttons', () => {
+      start()
+      act(() => set({ a: true, b: false }))
+      act(() => set({ a: false, b: false }))
+      expect((lastState as any)[OVERLAY_STATE_KEY]).toBeUndefined()
+      back()
+      expect(closed).toEqual([])
+      expect(pane).toBe(1)
+    })
+
+    it('leaves no id behind when both go at once', () => {
+      start()
+      act(() => set({ a: false, b: false }))
+      expect((lastState as any)[OVERLAY_STATE_KEY]).toBeUndefined()
+      expect(pane).toBe(0)
+    })
   })
 })
