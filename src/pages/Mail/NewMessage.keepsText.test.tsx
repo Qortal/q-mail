@@ -290,6 +290,61 @@ describe('drafts and the recipient', () => {
     expect(drafts()['me::jo'].subject).toBe('For Jo')
   })
 
+  describe('stored before its Cc names were looked up', () => {
+    const jo = { toName: 'jo', value: '<p>A draft to Jo</p>', ccPending: ['carol'] }
+    const john = { toName: 'john', value: '<p>A draft to John</p>' }
+    const noCarol = () =>
+      mockQortalAction('GET_NAME_DATA', (request: any) => {
+        if (request.name === 'carol') throw new Error('name not found')
+        return { name: request.name, owner: `Q${request.name}owner` }
+      })
+
+    it.each([['found', () => undefined], ['not found', noCarol]])('goes away again when the name typed goes on (Cc name %s)', async (_, setUp) => {
+      setUp()
+      storeDraft('me::jo', jo)
+      storeDraft('me::john', john)
+      const before = drafts()
+      const view = renderComposer()
+      await screen.findByText('me')
+      typeTo('jo')
+      await waitFor(() => expect(view.body()).toBe('A draft to Jo'))
+      await wait(500)
+
+      typeTo('john')
+      await waitFor(() => expect(view.body()).toBe('A draft to John'))
+      await wait(500)
+      expect(view.body()).toBe('A draft to John')
+      expect(screen.queryByText('carol')).toBeNull()
+      expect(drafts()).toEqual(before)
+    })
+
+    it.each([['found', () => undefined], ['not found', noCarol]])('is not saved again just for being opened (Cc name %s)', async (_, setUp) => {
+      setUp()
+      storeDraft('me::jo', jo)
+      const before = drafts()
+      const view = renderComposer({
+        composePrefill: { draftId: 1, draftKey: 'me::jo', fromName: 'me', toValue: 'jo', toType: 'name' },
+      })
+      await waitFor(() => expect(view.body()).toBe('A draft to Jo'))
+      await wait(600)
+      expect(drafts()).toEqual(before)
+    })
+  })
+
+  it('saves a Cc name taken out of the draft', async () => {
+    const chip = (name: string) => ({ name, publicKey: `pk-${name}`, address: `Q${name}owner` })
+    storeDraft('me::jo', { toName: 'jo', value: '<p>A draft to Jo</p>', ccNames: [chip('carol'), chip('dave')], showCC: true })
+    const view = renderComposer()
+    await screen.findByText('me')
+    typeTo('jo')
+    await waitFor(() => expect(view.body()).toBe('A draft to Jo'))
+    await wait(500)
+    const chipOf = (await screen.findByText('carol')).closest('.MuiChip-root') as HTMLElement
+    fireEvent.click(chipOf.querySelector('.MuiChip-deleteIcon') as Element)
+    await wait(600)
+    expect(drafts()['me::jo'].ccNames?.map(item => item.name)).toEqual(['dave'])
+  })
+
   it('does not take the linked reply alias for something the user wrote', async () => {
     storeDraft('me::alice', { ...aliceDraft, aliasValue: 'shadow', showAlias: true })
     const view = renderComposer({ requireSenderAlias: true, defaultReplyAlias: 'shadow' })

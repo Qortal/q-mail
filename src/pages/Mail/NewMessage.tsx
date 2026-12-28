@@ -385,8 +385,17 @@ const stripHtmlTags = (value: string): string => {
   return value.replace(/<[^>]*>/g, " ");
 };
 
-const sameList = (a: unknown[], b: unknown[]): boolean =>
-  a === b || (!a.length && !b.length);
+const sameItems = (a: unknown[], b: unknown[]): boolean =>
+  a.length === b.length && a.every((item, index) => item === b[index]);
+
+/** The same people: their chips are made anew when names are looked up. */
+const samePeople = (a: string[], b: string[]): boolean => {
+  const names = new Set(a.map(normalizeValue));
+  const others = new Set(b.map(normalizeValue));
+  return names.size === others.size && [...names].every(name => others.has(name));
+};
+
+const chipNames = (chips: NameChip[]): string[] => chips.map(chip => chip.name);
 
 /** Applies a stored draft to the composer fields (not From/To, which pick the key). */
 const draftFieldsOf = (draft: StoredComposeDraft) => ({
@@ -1467,10 +1476,13 @@ export const NewMessage = ({
         !bodyEditedRef.current &&
         stored.subject === subject &&
         stored.aliasValue === aliasValue &&
-        sameList(stored.bccNames, bccNames) &&
-        sameList(stored.ccNames, ccNames) &&
-        sameList(stored.ccPending, ccMissing) &&
-        sameList(stored.attachments, attachments)
+        samePeople(chipNames(stored.bccNames), chipNames(bccNames)) &&
+        // A name stored as pending moves to Cc once it is found.
+        samePeople(
+          [...chipNames(stored.ccNames), ...stored.ccPending],
+          [...chipNames(ccNames), ...ccMissing]
+        ) &&
+        sameItems(stored.attachments, attachments)
     );
   }, [aliasValue, attachments, bccNames, ccMissing, ccNames, subject]);
 
