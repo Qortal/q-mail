@@ -5,7 +5,7 @@ import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import MoreHorizIcon from "@mui/icons-material/MoreHoriz";
 import ReplyOutlinedIcon from "@mui/icons-material/ReplyOutlined";
 import { formatDatePattern } from "../../../utils/time";
-import type { ConversationMessage } from "../../../conversations/messages";
+import { isWaitingStatus, type ConversationMessage } from "../../../conversations/messages";
 import { splitQuotedHtml } from "../../../conversations/quotes";
 import { AttachmentList, usableAttachments } from "../../../components/AttachmentPreview/AttachmentList";
 import { ErrorBoundary } from "../../../components/common/ErrorBoundary";
@@ -242,7 +242,7 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
           >
             <MessageBody body={body} onExpand={actions.expand} />
           </ErrorBoundary>
-        ) : !status || status === "loading" || status === "retrying" ? (
+        ) : isWaitingStatus(status) ? (
           <Box sx={{ width: 220, maxWidth: "100%" }}>
             <Box component="span" sx={srOnly}>
               Loading message

@@ -1,5 +1,5 @@
 import type { Conversation, ConversationIndex } from "../../../conversations/conversationIndex";
-import { messageKey } from "../../../conversations/messages";
+import { isWaitingStatus, messageKey } from "../../../conversations/messages";
 
 /** The topic showing alone, with a message of it: its key changes when the mail it answers turns out to be another topic. */
 export interface PickedTopic {
@@ -32,8 +32,6 @@ export interface OpenConversation {
   settled?: string;
 }
 
-const isWaiting = (status: string | null | undefined) => !status || status === "loading" || status === "retrying";
-
 /** One conversation for both halves, live and archived. */
 function keyOf(open: OpenConversation, index: ConversationIndex): string | null {
   const known = (key: string | null | undefined): key is string => typeof key === "string" && (index.byKey.has(key) || index.archivedByKey.has(key));
@@ -44,7 +42,7 @@ function keyOf(open: OpenConversation, index: ConversationIndex): string | null 
   const key = open.key !== null && half.has(open.key) ? open.key : known(moved) ? moved : known(open.key) ? open.key : null;
   if (key === null) return null;
   const messages = [index.byKey, index.archivedByKey].flatMap(part => part.get(key)?.messages || []);
-  if (!messages.some(item => item.key === message && isWaiting(item.status))) open.settled = key;
+  if (!messages.some(item => item.key === message && isWaitingStatus(item.status))) open.settled = key;
   return key;
 }
 

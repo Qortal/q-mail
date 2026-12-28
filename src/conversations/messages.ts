@@ -22,6 +22,9 @@ export interface MailRow {
 }
 
 export type BodyStatus = "loading" | "retrying" | "loaded" | "deleted" | "unableToDecrypt" | "unavailable" | "failed";
+/** Its text isn't here yet, but may still come. */
+export const isWaitingStatus = (status: BodyStatus | null | undefined): boolean => !status || status === "loading" || status === "retrying";
+
 export interface BodyEntry {
   status: BodyStatus;
   /** The decrypted mail, when loaded. */

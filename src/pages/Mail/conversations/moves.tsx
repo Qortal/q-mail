@@ -6,7 +6,7 @@
  */
 import { UndoSnackbar } from "../../../components/common/UndoSnackbar";
 import { archiveIdsOf, unarchiveIdsOf, type Conversation } from "../../../conversations/conversationIndex";
-import type { ConversationMessage } from "../../../conversations/messages";
+import { isWaitingStatus, type ConversationMessage } from "../../../conversations/messages";
 import { requestBodies } from "./bodyStore";
 import { getConversationState, setConversationState, useConversationState } from "./conversationStore";
 
@@ -52,8 +52,6 @@ export function moveMessage(message: ConversationMessage, toArchive: boolean, mo
   run([message], toArchive, mover);
   announce(toArchive ? "Message archived" : "Message moved back", () => undoing(() => run([message], !toArchive, mover)));
 }
-
-const isWaitingFor = (message: ConversationMessage) => !message.status || message.status === "loading" || message.status === "retrying";
 
 const requestLocked = (messages: ConversationMessage[], ownNames: string[]) => {
   const locked = messages.filter(message => !message.status).map(message => message.copies[0]);
@@ -105,7 +103,7 @@ export function applyMoves(ownNames: string[], mover: Mover): void {
     move.moved = [...move.moved, ...found];
     run(found, move.toArchive, mover);
     requestLocked(early, ownNames);
-    if (sentStatus === "ready" && !early.some(isWaitingFor)) left.delete(id);
+    if (sentStatus === "ready" && !early.some(message => isWaitingStatus(message.status))) left.delete(id);
   });
   if (left.size !== moves.size) setConversationState({ moves: left });
 }
