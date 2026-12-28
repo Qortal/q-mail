@@ -543,6 +543,8 @@ export const NewMessage = ({
     attachments: any[];
     restore: (() => void) | null;
   } | null>(null);
+  // Counts the drafts put into the composer or taken out of it again.
+  const storedContentRunRef = useRef(0);
   // The user changed the body since then.
   const bodyEditedRef = useRef(false);
   // The message this composer answers (a change starts another draft).
@@ -1081,6 +1083,7 @@ export const NewMessage = ({
       bodyBaselineFrozenRef.current = true;
       hydratedDraftRef.current = true;
       const fields = draftFieldsOf(storedDraft);
+      storedContentRunRef.current += 1;
       storedContentRef.current = {
         ...fields,
         toName: storedDraft.toName,
@@ -1234,20 +1237,24 @@ export const NewMessage = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replyTo]);
 
-  // A name that made it into Cc is no longer missing: taking it out again must stick.
+  // A name that made it into Cc is no longer missing: taking it out again must
+  // stick. One the user put in Bcc must not come back in Cc, where all see it.
+  const bccNamesRef = useRef(bccNames);
   useEffect(() => {
+    bccNamesRef.current = bccNames;
     setCcMissing(current => {
-      const added = new Set(ccNames.map(chip => normalizeValue(chip.name)));
+      const added = new Set(chipNames([...ccNames, ...bccNames]).map(normalizeValue));
       const left = current.filter(name => !added.has(normalizeValue(name)));
       return left.length === current.length ? current : left;
     });
-  }, [ccNames]);
+  }, [bccNames, ccMissing, ccNames]);
 
   // Looks the names up and adds them to Cc: a separate encrypted copy each,
   // listed in `cc`. Returns the clean-up that drops a late answer.
   const fillCc = (others: string[], purpose: string, forDraft = false): (() => void) => {
     let cancelled = false;
     const tracked = compact || forDraft;
+    const forContent = storedContentRunRef.current;
     setShowCC(true);
     setCcLookups(count => count + 1);
     if (tracked) setCcMissing(others);
@@ -1266,6 +1273,8 @@ export const NewMessage = ({
       cancelled = true;
       // A stored draft keeps its own Cc list.
       if (hydratedDraftRef.current && !forDraft) return;
+      // Another draft was put in its place just now.
+      if (forDraft && forContent !== storedContentRunRef.current) return;
       const missing = others.filter((_, index) => !resolved[index]);
       if (tracked) setCcMissing(missing);
       const chips: NameChip[] = resolved
@@ -1276,7 +1285,7 @@ export const NewMessage = ({
           address: item.address,
         }));
       setCcNames(prev => {
-        const known = new Set(prev.map(chip => normalizeValue(chip.name)));
+        const known = new Set(chipNames([...prev, ...bccNamesRef.current]).map(normalizeValue));
         const next = [
           ...prev,
           ...chips.filter(chip => !known.has(normalizeValue(chip.name))),
@@ -1501,12 +1510,15 @@ export const NewMessage = ({
     const loaded = storedContentRef.current;
     const toChanged =
       Boolean(loaded) && normalizeValue(loaded?.toName || "") !== normalizeValue(destinationName);
+    // A Cc or Bcc name typed here is still being checked: it was meant for this mail.
+    const addsName = Boolean((showCC && ccPending) || (showBCC && bccPending));
     const restore =
-      loaded?.restore && (toChanged || storedDraft) && matchesStoredDraft()
+      loaded?.restore && !addsName && (toChanged || storedDraft) && matchesStoredDraft()
         ? loaded.restore
         : null;
     if (restore) {
       restore();
+      storedContentRunRef.current += 1;
       ownDraftKeyRef.current = null;
       storedContentRef.current = null;
     }
@@ -1523,7 +1535,7 @@ export const NewMessage = ({
     }
 
     if (!storedDraft || ownDraftKeyRef.current === activeDraftKey) return;
-    if (!restore && (forwardInfo || composerHasContent())) return;
+    if (!restore && (forwardInfo || addsName || composerHasContent())) return;
 
     const wasBaselineFrozen = bodyBaselineFrozenRef.current;
     const previousFooter = footerRef.current;
@@ -1534,6 +1546,7 @@ export const NewMessage = ({
     bodyEditedRef.current = false;
     const fields = draftFieldsOf(storedDraft);
     ownDraftKeyRef.current = activeDraftKey;
+    storedContentRunRef.current += 1;
     storedContentRef.current = {
       ...fields,
       toName: storedDraft.toName,
@@ -1584,7 +1597,9 @@ export const NewMessage = ({
     activeDraftKey,
     aliasValue,
     bccNames,
+    bccPending,
     ccNames,
+    ccPending,
     composerHasContent,
     destinationName,
     draftScope,

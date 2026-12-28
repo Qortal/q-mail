@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { Box, Chip, CircularProgress, Input, Typography } from "@mui/material";
 import { lookupName, lookupPublicKey } from "../../../utils/nameCache";
 import { NameText } from "../NameText";
@@ -43,6 +43,18 @@ export const ChipInputComponent = ({
   const [isResolving, setIsResolving] = useState(false);
   const [error, setError] = useState<React.ReactNode>(null);
   const errorId = useId();
+  const onPendingChangeRef = useRef(onPendingChange);
+  const isShownRef = useRef(false);
+  useEffect(() => {
+    onPendingChangeRef.current = onPendingChange;
+  });
+  useEffect(() => {
+    isShownRef.current = true;
+    return () => {
+      isShownRef.current = false;
+      onPendingChangeRef.current?.("");
+    };
+  }, []);
 
   const setInputValue = (next: string) => {
     setInputValueState(next);
@@ -78,6 +90,8 @@ export const ChipInputComponent = ({
         return;
       }
       const publicKey = await lookupPublicKey(lookup.address);
+      // The row was closed meanwhile: a name nobody sees must not get the mail.
+      if (!isShownRef.current) return;
       if (!publicKey) {
         setError(
           <>

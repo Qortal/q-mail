@@ -331,6 +331,59 @@ describe('drafts and the recipient', () => {
     })
   })
 
+  it.each(['Cc', 'Bcc'])('a %s name still being checked never lands unseen on the mail to the next name', async row => {
+    let answer = () => {}
+    const answered = new Promise<void>(resolve => (answer = resolve))
+    mockQortalAction('GET_NAME_DATA', async (request: any) => {
+      if (request.name === 'carol') await answered
+      return { name: request.name, owner: `Q${request.name}owner` }
+    })
+    storeDraft('me::jo', { toName: 'jo', value: '<p>A draft to Jo</p>' })
+    storeDraft('me::john', { toName: 'john', value: '<p>A draft to John</p>' })
+    const view = renderComposer()
+    await screen.findByText('me')
+    typeTo('jo')
+    await waitFor(() => expect(view.body()).toBe('A draft to Jo'))
+    await wait(500)
+    fireEvent.click(screen.getByRole('button', { name: row }))
+    const field = await screen.findByRole('textbox', { name: `${row} name` })
+    fireEvent.change(field, { target: { value: 'carol' } })
+    fireEvent.blur(field)
+    typeTo('john')
+    await wait(500)
+    await act(async () => answer())
+    await wait(600)
+
+    expect(await screen.findByText('carol')).toBeTruthy()
+    expect(view.body()).toBe('A draft to Jo')
+    expect(drafts()['me::john'].value).toBe('<p>A draft to John</p>')
+    expect(drafts()['me::john'].ccNames).toBeUndefined()
+    expect(drafts()['me::john'].bccNames).toEqual([])
+  })
+
+  it('a pending Cc name the user puts in Bcc does not come back in Cc', async () => {
+    let known = false
+    mockQortalAction('GET_NAME_DATA', (request: any) => {
+      if (request.name === 'carol' && !known) throw new Error('name not found')
+      return { name: request.name, owner: `Q${request.name}owner` }
+    })
+    storeDraft('me::jo', { toName: 'jo', value: '<p>A draft to Jo</p>', ccPending: ['carol'] })
+    const view = renderComposer()
+    await screen.findByText('me')
+    typeTo('jo')
+    await waitFor(() => expect(view.body()).toBe('A draft to Jo'))
+    await wait(500)
+    known = true
+    resetNameCache()
+    fireEvent.click(screen.getByRole('button', { name: 'Bcc' }))
+    const field = await screen.findByRole('textbox', { name: 'Bcc name' })
+    fireEvent.change(field, { target: { value: 'carol' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await screen.findByText('carol')
+    await waitFor(() => expect(drafts()['me::jo'].bccNames.map(item => item.name)).toEqual(['carol']))
+    await waitFor(() => expect(drafts()['me::jo'].ccPending).toBeUndefined(), { timeout: 5000 })
+  })
+
   it('saves a Cc name taken out of the draft', async () => {
     const chip = (name: string) => ({ name, publicKey: `pk-${name}`, address: `Q${name}owner` })
     storeDraft('me::jo', { toName: 'jo', value: '<p>A draft to Jo</p>', ccNames: [chip('carol'), chip('dave')], showCC: true })

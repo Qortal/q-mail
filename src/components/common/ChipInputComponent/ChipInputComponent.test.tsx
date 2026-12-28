@@ -52,6 +52,24 @@ describe('ChipInputComponent (Cc / Bcc names)', () => {
     expect(qortalCalls('GET_NAME_DATA')).toHaveLength(1)
   })
 
+  it('adds nothing once the row is closed', async () => {
+    let answer: (value: unknown) => void = () => {}
+    mockQortalAction('GET_NAME_DATA', () => new Promise((resolve) => (answer = resolve)))
+    const setChips = vi.fn()
+    const onPending = vi.fn()
+    const view = render(<ChipInputComponent chips={[]} setChips={setChips} inputLabel="Cc name" onPendingChange={onPending} />)
+    add('carl')
+    await waitFor(() => expect(qortalCalls('GET_NAME_DATA')).toHaveLength(1))
+    view.unmount()
+    expect(onPending).toHaveBeenLastCalledWith('')
+    await act(async () => {
+      answer({ name: 'Carl', owner: 'QCARL' })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(qortalCalls('GET_ACCOUNT_DATA')).toHaveLength(1)
+    expect(setChips).not.toHaveBeenCalled()
+  })
+
   it('keeps names that were added while a typed name was being checked', async () => {
     let answer: (value: unknown) => void = () => {}
     mockQortalAction('GET_NAME_DATA', () => new Promise((resolve) => (answer = resolve)))
