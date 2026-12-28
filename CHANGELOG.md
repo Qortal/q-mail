@@ -2,6 +2,21 @@
 
 Newest first. The in-app copy lives in `src/pages/Mail/ChangelogPage.tsx` (Settings → About → What's new).
 
+## 4.1.0 - December 26, 2026
+
+- Conversation view (beta, off by default): turn it on in Settings → Mail to read your inbox like a messenger, with one conversation per person or group, big avatars, and subjects as topics you can filter by, pin to the front and archive. Slide the row of topics with the mouse or a finger. You write in a slim bar at the bottom: formatting opens with Aa, and a longer message can take the whole screen. Your mail itself doesn't change: what you send from it is normal Q-Mail, and turning it off brings the usual inbox back.
+- Web addresses in a message are underlined; tap or press and hold one to copy it.
+- New mail no longer goes missing until a restart: mail that reaches your node late, more than 20 new mails at once, and the first mail to another of your names now all show up by themselves.
+- The composer keeps what you wrote. Picking a recipient who has a saved draft no longer replaces your text, half-typed names leave no drafts behind, and closing asks first when no draft can keep the text. A message that is only a pasted picture is kept as a draft too, and a reopened draft continues where you stopped.
+- Replies go to the right person: a reply to mail you sent goes to the person you sent it to, and a reopened reply draft keeps the recipient you chose. Reply all no longer loses people if you add a name while the others are still being added.
+- Publishing your mail state keeps what another device published in the meantime. Mail you moved back to the inbox stays there after a restart, and read marks of alias mail are published too.
+- On a phone, Back closes one thing at a time. A menu, question or preview opened over another screen no longer closes that screen too, and Back waits while a message is being published.
+- Group threads try again when a post isn't on your node yet, say so when one can't be shown, and no longer skip a post that arrives late. Replying to a post always quotes that post. Post a reply opens at the first tap.
+- Mail its sender deleted says so instead of showing an internal marker, and you can delete mail you sent to an alias.
+- The alias scan checks again for mail that wasn't on your node yet, and no longer takes people you wrote to for your own aliases.
+- Show earlier waits for a message to download instead of giving up after a few seconds.
+- Faster: a large inbox loads without freezing the page, searching message bodies no longer starts over after each message, and thread counts no longer download every thread title. A message full of brackets no longer freezes the page.
+
 ## 4.0.1 - December 8, 2026
 
 - Your published mail state (read marks, archived mail and settings) now loads on every device without asking first. You can turn this off in Settings → Sync, and if you already had, it stays off.

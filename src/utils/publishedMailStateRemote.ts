@@ -1,7 +1,7 @@
 /**
  * Reads the published `qmail_state_v1` document from QDN: on sign-in (the
- * load path), and for a publish on a device that has not loaded it this
- * session (the publish must merge it, not replace it). An exact-name search,
+ * load path), and for a publish when it changed since this session last read
+ * or published it (the publish must merge it, not replace it). An exact-name search,
  * FETCH_QDN_RESOURCE, then DECRYPT_DATA with a plaintext fallback for old
  * unencrypted documents.
  *
@@ -112,6 +112,18 @@ const waitForDocument = async (
 export type ReadPublishedStateOptions = {
   downloadWaitMs?: number;
   statusIntervalMs?: number;
+  /**
+   * When the document this session last read or published was published (ms).
+   * One that is not newer is not read again. null or omitted: always read.
+   */
+  knownVersion?: number | null;
+};
+
+/** When a search row's document was last published (ms), null when Core does not say. */
+export const publishedStateVersion = (row: unknown): number | null => {
+  const { created, updated } = (row || {}) as Record<string, unknown>;
+  const at = Number(updated ?? created);
+  return Number.isFinite(at) && at > 0 ? at : null;
 };
 
 /**
@@ -174,7 +186,7 @@ export const decodePublishedStateDocument = async (
 
 /**
  * Resolves to the parsed document, or null when the name has never published
- * one. Throws a PublishedStateReadError when the document exists but could
+ * one, or none newer than `knownVersion`. Throws a PublishedStateReadError when the document exists but could
  * not be read, so the caller can refuse to overwrite it, or ask first.
  */
 export const readPublishedMailStateFromQdn = async (
@@ -196,6 +208,11 @@ export const readPublishedMailStateFromQdn = async (
     { force: true }
   );
   if (!rows.length) return null;
+  const { knownVersion = null } = options;
+  const version = publishedStateVersion(rows[0]);
+  if (knownVersion !== null && version !== null && version <= knownVersion) {
+    return null;
+  }
   const encodedResource = await fetchPublishedStateDocument(name, options);
   return decodePublishedStateDocument(encodedResource);
 };

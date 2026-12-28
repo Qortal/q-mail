@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { act, render } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
-import mailReducer, { markRead } from '../state/features/mailSlice'
+import mailReducer, { applyPublishedArchived, markRead, unarchiveIds } from '../state/features/mailSlice'
 import { useMailLocalState } from './useMailLocalState'
 
 function Harness({ address }: { address?: string }) {
@@ -26,6 +26,31 @@ describe('useMailLocalState', () => {
       store.dispatch(markRead({ ids: ['new'], at: 9 }))
     })
     expect(JSON.parse(window.localStorage.getItem('qmail_read_state_QA') || '{}')).toEqual({ saved: 3, new: 9 })
+  })
+
+  it('remembers mail moved back to the inbox for the next start', () => {
+    const published = { x: { at: 5 } }
+    window.localStorage.setItem('qmail_archived_QA', JSON.stringify(published))
+    const first = makeStore()
+    const { unmount } = render(
+      <Provider store={first}>
+        <Harness address="QA" />
+      </Provider>
+    )
+    act(() => {
+      first.dispatch(unarchiveIds({ ids: ['x'], at: 8 }))
+    })
+    unmount()
+    const second = makeStore()
+    render(
+      <Provider store={second}>
+        <Harness address="QA" />
+      </Provider>
+    )
+    act(() => {
+      second.dispatch(applyPublishedArchived(published))
+    })
+    expect(second.getState().mail.archived).toEqual({})
   })
 
   it('switches stores when the address changes without leaking one account into another', () => {

@@ -184,16 +184,21 @@ export function rememberThreadHeader(summary: ThreadSummary): void {
   headerByIdentifier.set(summary.identifier, summary);
 }
 
+/**
+ * `withTitle` false leaves the title empty instead of downloading it, and
+ * keeps the summary out of the headers remembered for the lists.
+ */
 export async function summarizeThreadResource(
   resource: any,
   groupId: string,
-  groupName?: string
+  groupName?: string,
+  withTitle = true
 ): Promise<ThreadSummary | null> {
   const identifier = typeof resource?.identifier === "string" ? resource.identifier.trim() : "";
   if (!identifier || !belongsToGroup(identifier, groupId, "thread")) return null;
   const ownerName = typeof resource?.name === "string" ? resource.name.trim() : "";
   const createdAt = toNumber(resource?.created);
-  const title = (await resolveThreadTitle(resource)) || "Untitled thread";
+  const title = withTitle ? (await resolveThreadTitle(resource)) || "Untitled thread" : "";
   const summary: ThreadSummary = {
     identifier,
     threadId: identifier,
@@ -203,7 +208,7 @@ export async function summarizeThreadResource(
     groupName,
     lastActivity: createdAt,
   };
-  headerByIdentifier.set(identifier, summary);
+  if (withTitle) headerByIdentifier.set(identifier, summary);
   return summary;
 }
 
@@ -219,17 +224,26 @@ export interface ThreadPage {
   rawCount: number;
 }
 
-/** One page of a group's thread headers (20 per page, newest first unless `reverse` is false). */
+/**
+ * One page of a group's thread headers (20 per page, newest first unless
+ * `reverse` is false). `titles: false` is the same search without the title
+ * downloads, for callers that need only ids and times.
+ */
 export async function fetchThreadPage(
   group: GroupOption,
-  { offset = 0, reverse = true, limit = THREAD_PAGE_SIZE }: { offset?: number; reverse?: boolean; limit?: number } = {},
+  {
+    offset = 0,
+    reverse = true,
+    limit = THREAD_PAGE_SIZE,
+    titles = true,
+  }: { offset?: number; reverse?: boolean; limit?: number; titles?: boolean } = {},
   options?: SearchOptions
 ): Promise<ThreadPage> {
   const groupId = normalizeGroupId(group?.id);
   const groupName = typeof group?.name === "string" ? group.name.trim() : "";
   if (!groupId) return { threads: [], hasMore: false, rawCount: 0 };
   const rows = await searchResources<any>(threadHeaderSearchParams(groupId, { limit, offset, reverse }), options);
-  const summaries = await Promise.all(rows.map((row) => summarizeThreadResource(row, groupId, groupName)));
+  const summaries = await Promise.all(rows.map((row) => summarizeThreadResource(row, groupId, groupName, titles)));
   return {
     threads: summaries.filter(Boolean) as ThreadSummary[],
     hasMore: rows.length >= limit,

@@ -209,6 +209,23 @@ describe('SettingsPage group threads', () => {
   })
 })
 
+describe('SettingsPage conversation view', () => {
+  beforeEach(() => window.localStorage.clear())
+
+  it('is an opt-in beta for this account, on this device', () => {
+    renderSettings()
+    const toggle = () => screen.getByRole('switch', { name: 'Conversation view (beta)' }) as HTMLInputElement
+    expect(toggle().checked).toBe(false)
+    expect(screen.getByText('Beta')).toBeTruthy()
+    fireEvent.click(toggle())
+    expect(toggle().checked).toBe(true)
+    expect(window.localStorage.getItem('qmail_conversation_view_QAddress1')).toBe('true')
+    fireEvent.click(toggle())
+    expect(toggle().checked).toBe(false)
+    expect(window.localStorage.getItem('qmail_conversation_view_QAddress1')).toBeNull()
+  })
+})
+
 describe('SettingsPage footer', () => {
   const storedFooter = () => JSON.parse(window.localStorage.getItem('qmail_footer_QAddress1') || 'null')
 
@@ -305,6 +322,15 @@ describe('SettingsPage Back to mail', () => {
     expect(pathname).toBe('/')
     act(() => navigateTo!(-1))
     // One step back is the original mail entry, not Settings again.
+    expect(pathname).toBe('/')
+    expect(screen.queryByRole('heading', { name: 'Account' })).toBeNull()
+
+    // The same when a dialog in Settings left a second entry behind.
+    const open = { state: { backgroundLocation: { pathname: '/', search: '', hash: '' } } }
+    act(() => navigateTo!('/settings', open))
+    act(() => navigateTo!('/settings', open))
+    fireEvent.click(screen.getAllByRole('button', { name: /Back to mail/ })[0])
+    act(() => navigateTo!(-1))
     expect(pathname).toBe('/')
     expect(screen.queryByRole('heading', { name: 'Account' })).toBeNull()
   })

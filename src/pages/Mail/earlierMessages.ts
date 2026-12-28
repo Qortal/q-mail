@@ -21,7 +21,8 @@
  * ShowMessageV2.tsx:332), so it shows a reference-only reply on its own.
  */
 import { MAIL_SERVICE_TYPE } from "../../constants/mail";
-import { fetchAndEvaluateMail, type FetchMailOptions } from "../../utils/fetchMail";
+import { fetchResourceStatus } from "../../utils/attachmentCache";
+import { fetchAndEvaluateMail, isTombstoneMessage, type FetchMailOptions } from "../../utils/fetchMail";
 import { isLocalReadMarkerEntry } from "../../utils/mailCompose";
 import { parseSentRecipientFromIdentifier } from "./mailIdentifier";
 
@@ -29,7 +30,7 @@ import { parseSentRecipientFromIdentifier } from "./mailIdentifier";
 export const EARLIER_PAGE_SIZE = 5;
 /** At most this many earlier messages are fetched at once. */
 export const EARLIER_FETCH_CONCURRENCY = 2;
-/** Not-yet-available retries per fetch (2 s and 4 s), then "Not available" with Retry. */
+/** Not-yet-available retries per fetch (2 s and 4 s), then it waits for the download (waitForDownload). */
 export const EARLIER_FETCH_RETRIES = 2;
 /** Walking back stops after this many earlier messages (a safety bound, far beyond a real conversation). */
 export const EARLIER_MAX_ENTRIES = 500;
@@ -180,18 +181,6 @@ export function earlierWindow(entries: EarlierEntry[], count: number): { visible
 export const needsFetch = (entry: EarlierEntry): entry is EarlierEntry & { reference: EarlierReference } =>
   Boolean(entry.reference && !entry.data);
 
-// SENT_DELETED_TITLE in utils/sentIndex.ts. Importing it from there pulls the
-// Sent view's code into the main chunk (395 → 507 kB), so it is repeated here.
-const TOMBSTONE_SUBJECT = "__qmail_deleted__";
-
-/**
- * The tombstone Q-Mail publishes over a sent message its sender deleted
- * (data contract §11): it decrypts, with subject `__qmail_deleted__`,
- * `generalData.deleted` and no body.
- */
-export const isTombstoneMessage = (message: any): boolean =>
-  message?.subject === TOMBSTONE_SUBJECT || message?.generalData?.deleted === true;
-
 /** A decrypted copy from the session cache, only if it is this publisher's (pitfall 15). */
 export function cachedEarlierMessage(reference: EarlierReference, hashMap: Record<string, any> | undefined): any | null {
   const cached = hashMap?.[reference.identifier];
@@ -250,6 +239,8 @@ export const settledEarlierLoad = (reference: EarlierReference): EarlierLoad | u
 
 export interface LoadEarlierOptions extends FetchMailOptions {
   ownNames?: string[];
+  /** false: a message the node hasn't got is "unavailable" at once, for callers that ask again themselves. */
+  waitForDownload?: boolean;
 }
 
 /**
@@ -265,13 +256,19 @@ export function loadEarlierMessage(reference: EarlierReference, options: LoadEar
   const running = inflight.get(key);
   if (running) return running;
 
-  const run = (async (): Promise<EarlierLoad> => {
+  const attempt = async (): Promise<EarlierLoad> => {
     await acquireFetchSlot();
-    let outcome: EarlierLoad = { status: "failed" };
     try {
-      outcome = await fetchEarlierMessage(reference, options);
+      return await fetchEarlierMessage(reference, options);
     } finally {
       releaseFetchSlot();
+    }
+  };
+  const run = (async (): Promise<EarlierLoad> => {
+    let outcome = await attempt();
+    // Waits without a slot, so messages the node already has go first.
+    if (options.waitForDownload !== false && outcome.status === "unavailable" && (await waitForDownload(reference, options.sleep))) {
+      outcome = await attempt();
     }
     if (outcome.status !== "unavailable" && outcome.status !== "failed") settled.set(key, outcome);
     return outcome;
@@ -284,16 +281,41 @@ export function loadEarlierMessage(reference: EarlierReference, options: LoadEar
   return run;
 }
 
+/** Between status checks while the node downloads a message, and how many (about 40 s in all). */
+const DOWNLOAD_CHECK_MS = 4000;
+const DOWNLOAD_CHECKS = 11;
+/** Statuses that say the message is on its way. */
+const DOWNLOADING = new Set(["PUBLISHED", "DOWNLOADING", "DOWNLOADED", "BUILDING", "MISSING_DATA"]);
+
+/** Starts the node's download of a message and waits for it. True once it is there. */
+async function waitForDownload(
+  reference: EarlierReference,
+  sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))
+): Promise<boolean> {
+  try {
+    for (let check = 0; check < DOWNLOAD_CHECKS; check += 1) {
+      if (check) await sleep(DOWNLOAD_CHECK_MS);
+      const { status } = await fetchResourceStatus({ ...reference, service: MAIL_SERVICE_TYPE });
+      if (status === "READY") return true;
+      if (!DOWNLOADING.has(status)) return false;
+    }
+  } catch {
+    // No status: treated like a download that did not finish.
+  }
+  return false;
+}
+
 async function fetchEarlierMessage(reference: EarlierReference, options: LoadEarlierOptions): Promise<EarlierLoad> {
   let notSentToUs = false;
+  const fetched = {};
   for (const otherUser of decryptCandidates(reference, options.ownNames || [])) {
     const res: any = await fetchAndEvaluateMail(
       { user: reference.name, messageIdentifier: reference.identifier, content: {}, otherUser },
       undefined,
       undefined,
-      { retries: options.retries ?? EARLIER_FETCH_RETRIES, sleep: options.sleep }
+      { retries: options.retries ?? EARLIER_FETCH_RETRIES, sleep: options.sleep, fetched }
     );
-    if (res?.deleted || (res?.isValid && isTombstoneMessage(res))) return { status: "deleted" };
+    if (res?.deleted) return { status: "deleted" };
     if (res?.isValid) return { status: "loaded", message: res };
     // The node could not provide it: another key will not help.
     if (res?.fetchError) return res.notAvailable ? { status: "unavailable" } : { status: "failed" };

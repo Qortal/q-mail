@@ -1,16 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fetchMock, fetchedUrls } from '../../test/setup'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fetchMock, fetchedUrls, mockQortalAction } from '../../test/setup'
 import { resetSearchCache, searchResources } from '../../utils/qdnSearch'
 import {
+  ALIAS_SCAN_RETRIES_PER_RUN,
+  ALIAS_SCAN_RETRY_LIMIT,
   ALIAS_SCAN_SEARCH_TTL_MS,
   aliasNamesFromBody,
   aliasScanButtonLabel,
   aliasScanSearchParams,
+  aliasScanStatusText,
+  inspectAliasScanCandidate,
   readAliasScanCheckpointFromStorage,
+  readAliasScanRetryFromStorage,
   readAliasScanSeenFromStorage,
   runAliasScanPass,
   toAliasScanCandidate,
   writeAliasScanCheckpointToStorage,
+  writeAliasScanRetryToStorage,
   writeAliasScanSeenToStorage,
   type AliasScanCandidate,
   type AliasScanCheckpoint,
@@ -67,6 +73,7 @@ function makeRun(overrides: Partial<Parameters<typeof runAliasScanPass>[0]> = {}
     runAliasScanPass({
       checkpoint: readAliasScanCheckpointFromStorage(ADDRESS),
       seen: readAliasScanSeenFromStorage(ADDRESS),
+      retry: readAliasScanRetryFromStorage(ADDRESS),
       ownedNames: owned,
       search: (offset, limit) =>
         searchResources(aliasScanSearchParams(offset, limit), { ttlMs: ALIAS_SCAN_SEARCH_TTL_MS }),
@@ -74,9 +81,10 @@ function makeRun(overrides: Partial<Parameters<typeof runAliasScanPass>[0]> = {}
         inspected.push(candidate.key)
         return null
       },
-      onCheckpoint: (checkpoint, seen) => {
+      onCheckpoint: (checkpoint, seen, retry) => {
         writeAliasScanCheckpointToStorage(ADDRESS, checkpoint)
         writeAliasScanSeenToStorage(ADDRESS, seen)
+        writeAliasScanRetryToStorage(ADDRESS, retry)
       },
       ...overrides,
     })
@@ -260,6 +268,154 @@ describe('runAliasScanPass (N9)', () => {
     const result = await run()
     expect(inspected).toEqual(['a|_mail_qortal_qmail_x_y_mail_1', "b|_mail_qortal_qmail_MA's_mail_2", 'c|_mail_qortal_qmail_POS+_mail_3'])
     expect(Array.from(result.discoveredAliases.values())).toEqual(['x_y', 'Shop Alias'])
+  })
+
+  it('tries mail the node had no data for again on the next run', async () => {
+    network = [
+      { name: 'a', identifier: '_mail_qortal_qmail_shop_mail_1', created: 5 },
+      { name: 'b', identifier: '_mail_qortal_qmail_other_mail_2', created: 4 },
+    ]
+    let available = false
+    const { run, inspected } = makeRun({
+      inspect: async candidate => {
+        inspected.push(candidate.name)
+        if (candidate.name === 'b') return null
+        if (!available) throw { error: 1401, message: 'Data unavailable. Please try again later.' }
+        return { recipient: 'me' }
+      },
+    })
+    const first = await run()
+    expect(first.stoppedBy).toBe('complete')
+    expect(first.discoveredAliases.size).toBe(0)
+    expect(first.candidatesChecked).toBe(1)
+    expect(readAliasScanSeenFromStorage(ADDRESS)).toEqual(['b|_mail_qortal_qmail_other_mail_2'])
+    expect(readAliasScanRetryFromStorage(ADDRESS)).toEqual([{ name: 'a', identifier: '_mail_qortal_qmail_shop_mail_1' }])
+
+    available = true
+    const second = await run()
+    expect(Array.from(second.discoveredAliases.values())).toEqual(['shop'])
+    expect(second.checkpoint).toMatchObject({ complete: true, intervals: first.checkpoint.intervals })
+    expect(readAliasScanRetryFromStorage(ADDRESS)).toEqual([])
+
+    await run()
+    expect(inspected).toEqual(['a', 'b', 'a'])
+  })
+
+  it('retries a limited number per run, the longest waiting first, and stops on cancel', async () => {
+    network = []
+    const waiting = Array.from({ length: ALIAS_SCAN_RETRIES_PER_RUN + 5 }, (_, i) => ({
+      name: `n${i}`,
+      identifier: `_mail_qortal_qmail_shop_mail_${i}`,
+    }))
+    writeAliasScanRetryToStorage(ADDRESS, waiting)
+    let tries = 0
+    let cancelAt = Infinity
+    const { run } = makeRun({
+      isCancelled: () => tries >= cancelAt,
+      inspect: async () => {
+        tries += 1
+        throw new Error('Data unavailable')
+      },
+    })
+    await run()
+    expect(tries).toBe(ALIAS_SCAN_RETRIES_PER_RUN)
+    const after = readAliasScanRetryFromStorage(ADDRESS)
+    expect(after).toHaveLength(waiting.length)
+    expect(after[0].name).toBe(`n${ALIAS_SCAN_RETRIES_PER_RUN}`)
+
+    cancelAt = tries + 2
+    const cancelled = await run()
+    expect(cancelled.stoppedBy).toBe('cancel')
+    expect(tries).toBe(cancelAt)
+    expect(readAliasScanRetryFromStorage(ADDRESS)).toHaveLength(waiting.length)
+  })
+
+  it('hands over an alias found in the walk before its mail is stored as checked, also while a retry hangs', async () => {
+    buildNetwork(120)
+    const found = network.find(row => row.identifier.includes('qmail_alias_')) as Row
+    const waiting = [0, 1].map(i => ({ name: `n${i}`, identifier: `_mail_qortal_qmail_shop_mail_${i}` }))
+    writeAliasScanRetryToStorage(ADDRESS, waiting)
+    const handedOver: string[] = []
+    let storedFirst = false
+    let hanging = false
+    const statuses: string[] = []
+    const { run } = makeRun({
+      onDiscovered: aliases => {
+        handedOver.push(...aliases)
+        if (aliases.includes('Shop')) {
+          storedFirst = readAliasScanSeenFromStorage(ADDRESS).includes(`${found.name}|${found.identifier}`)
+        }
+      },
+      onProgress: progress => statuses.push(aliasScanStatusText(progress)),
+      inspect: candidate => {
+        if (candidate.name === 'n0') return Promise.resolve({ recipient: 'Retried' })
+        if (candidate.name === 'n1') {
+          hanging = true
+          return new Promise(() => {})
+        }
+        return Promise.resolve(candidate.name === found.name ? { recipient: 'Shop' } : null)
+      },
+    })
+    void run()
+    await vi.waitFor(() => expect(hanging).toBe(true))
+
+    expect(handedOver).toEqual(['Shop', 'Retried'])
+    expect(storedFirst).toBe(false)
+    // The whole walk and the first retry are stored; the hanging one still waits.
+    expect(readAliasScanCheckpointFromStorage(ADDRESS)).toMatchObject({ complete: true, intervals: [{ count: 120 }] })
+    expect(readAliasScanSeenFromStorage(ADDRESS)).toHaveLength(12 + 1)
+    expect(readAliasScanRetryFromStorage(ADDRESS)).toEqual([waiting[1]])
+    expect(statuses.slice(-2)).toEqual([
+      'Trying 2 messages that were not on your node',
+      'Trying 1 message that was not on your node',
+    ])
+  })
+
+  it('keeps at most ALIAS_SCAN_RETRY_LIMIT messages to retry', async () => {
+    network = []
+    const { run } = makeRun({
+      inspect: async () => {
+        throw new Error('Data unavailable')
+      },
+      retry: Array.from({ length: ALIAS_SCAN_RETRY_LIMIT + 20 }, (_, i) => ({
+        name: `n${i}`,
+        identifier: `_mail_qortal_qmail_shop_mail_${i}`,
+      })),
+    })
+    expect((await run()).retry).toHaveLength(ALIAS_SCAN_RETRY_LIMIT)
+  })
+
+  it("does not take the recipient of the user's own alias mail for an alias", async () => {
+    network = [{ name: 'Me', identifier: '_mail_qortal_qmail_shop_mail_1', created: 5 }]
+    const { run, inspected } = makeRun({
+      inspect: async candidate => {
+        inspected.push(candidate.key)
+        return { recipient: 'Bob' }
+      },
+    })
+    const result = await run()
+    expect(inspected).toEqual([])
+    expect(result.discoveredAliases.size).toBe(0)
+  })
+})
+
+describe('inspectAliasScanCandidate', () => {
+  const candidate: AliasScanCandidate = { name: 'a', identifier: 'x', recipientHint: 'shop', key: 'a|x' }
+
+  it('throws when the data cannot be fetched, and answers null when it cannot be decrypted', async () => {
+    mockQortalAction('FETCH_QDN_RESOURCE', () => {
+      throw { error: 1401, message: 'Data unavailable. Please try again later.' }
+    })
+    await expect(inspectAliasScanCandidate(candidate)).rejects.toMatchObject({ error: 1401 })
+
+    mockQortalAction('FETCH_QDN_RESOURCE', 'ENC')
+    mockQortalAction('DECRYPT_DATA', () => {
+      throw new Error('Unable to decrypt')
+    })
+    await expect(inspectAliasScanCandidate(candidate)).resolves.toBeNull()
+
+    mockQortalAction('DECRYPT_DATA', btoa(JSON.stringify({ recipient: 'me' })))
+    await expect(inspectAliasScanCandidate(candidate)).resolves.toEqual({ recipient: 'me' })
   })
 })
 

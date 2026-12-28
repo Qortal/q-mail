@@ -110,7 +110,8 @@ export const THREAD_UNREAD_POLL_TTL_MS = 60_000;
 
 /**
  * Unread thread counts per group for the rail badges. Uses the same searches
- * as the Threads overview (first header page + activity per group). A poll
+ * as the Threads overview (first header page + activity per group), but no
+ * thread titles: the counts need only ids and times. A poll
  * tick accepts answers up to a minute old, so it reuses what an open Threads
  * or group view fetched instead of searching again, and it backs off while
  * nothing changes.
@@ -149,7 +150,7 @@ export function useThreadUnreadCounts(
             const groupId = normalizeGroupId(group.id);
             try {
               const [page, activity] = await Promise.all([
-                fetchThreadPage(group, {}, options),
+                fetchThreadPage(group, { titles: false }, options),
                 fetchGroupActivity(groupId, options),
               ]);
               return [groupId, applyActivity(page.threads, activity)] as const;

@@ -220,6 +220,7 @@ describe('loadEarlierMessage', () => {
     const result = await loadEarlierMessage(ownToLongName, { ownNames: ['Me'] })
     expect(result).toMatchObject({ status: 'loaded', message: { subject: 'Mine', user: 'Me' } })
     expect(qortalCalls('GET_NAME_DATA').map((request) => request.name)).toEqual(['Custom Node on Qorta', 'Me'])
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(1)
   })
 
   it('stops at a node error instead of trying more keys', async () => {
@@ -229,6 +230,30 @@ describe('loadEarlierMessage', () => {
     const ownToLongName = { name: 'Me', identifier: '_mail_qortal_qmail_Custom Node on Qorta_AbCdEf_mail_x2', service: 'MAIL_PRIVATE' }
     expect(await loadEarlierMessage(ownToLongName, { ownNames: ['Me'] })).toEqual({ status: 'failed' })
     expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(1)
+  })
+
+  it('waits for the node to download a message and then opens it', async () => {
+    let checks = 0
+    mockQortalAction('GET_QDN_RESOURCE_STATUS', () => ({ status: ['DOWNLOADING', 'DOWNLOADING', 'READY'][checks++] }))
+    mockQortalAction('FETCH_QDN_RESOURCE', () => {
+      if (checks < 3) throw { error: 1401, message: 'Data unavailable. Please try again later.' }
+      return 'ENC'
+    })
+    mockQortalAction('DECRYPT_DATA', btoa(JSON.stringify(mailJson('Arrived'))))
+    expect(await loadEarlierMessage(reference, { sleep: noSleep })).toMatchObject({ status: 'loaded', message: { subject: 'Arrived' } })
+    expect(qortalCalls('GET_QDN_RESOURCE_STATUS')[0]).toMatchObject({ ...reference, build: true })
+  })
+
+  it('stops waiting when the message is not published or does not arrive', async () => {
+    mockQortalAction('FETCH_QDN_RESOURCE', () => {
+      throw { error: 1401, message: 'Data unavailable. Please try again later.' }
+    })
+    mockQortalAction('GET_QDN_RESOURCE_STATUS', { status: 'NOT_PUBLISHED' })
+    expect(await loadEarlierMessage(reference, { sleep: noSleep })).toEqual({ status: 'unavailable' })
+    expect(qortalCalls('GET_QDN_RESOURCE_STATUS')).toHaveLength(1)
+    mockQortalAction('GET_QDN_RESOURCE_STATUS', { status: 'DOWNLOADING' })
+    expect(await loadEarlierMessage(reference, { sleep: noSleep })).toEqual({ status: 'unavailable' })
+    expect(qortalCalls('GET_QDN_RESOURCE_STATUS')).toHaveLength(12)
   })
 
   it('says "unavailable" after the retries and tries again next time', async () => {

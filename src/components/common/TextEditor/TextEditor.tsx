@@ -17,12 +17,16 @@ interface TextEditorProps {
   placeholder?: string
   autoFocus?: boolean
   focusToken?: string | number | null
+  /** Where the cursor starts, counted from the end; null for the beginning. */
+  cursorFromEnd?: number | null
   /**
    * Files dropped on the editor go here (the composers attach them) instead
    * of Quill's uploader, which put PNG and JPEG inline as base64 and dropped
    * every other file silently. Pasted images stay inline, as in Q-Mail.
    */
   onDropFiles?: (files: File[]) => void
+  /** Off: the formatting bar waits, hidden, until it is asked for. */
+  showToolbar?: boolean
 }
 
 /**
@@ -43,7 +47,9 @@ export const TextEditor = ({
   placeholder,
   autoFocus = false,
   focusToken = null,
+  cursorFromEnd = null,
   onDropFiles,
+  showToolbar = true,
 }: TextEditorProps) => {
   const quillRef = useRef<ReactQuill | null>(null);
   const reactId = useId();
@@ -93,6 +99,8 @@ export const TextEditor = ({
     return watchQuillPickers(toolbar);
   }, [toolbarId]);
 
+  const cursorFromEndRef = useRef(cursorFromEnd);
+  cursorFromEndRef.current = cursorFromEnd;
   React.useEffect(() => {
     if (!autoFocus) return;
     const editor = quillRef.current?.getEditor();
@@ -100,7 +108,9 @@ export const TextEditor = ({
 
     const focusEditor = window.setTimeout(() => {
       editor.focus();
-      editor.setSelection(0, 0, "silent");
+      // The editor always ends with one line break more.
+      const index = cursorFromEndRef.current === null ? 0 : Math.max(0, editor.getLength() - 1 - cursorFromEndRef.current);
+      editor.setSelection(index, 0, "silent");
     }, 0);
 
     return () => {
@@ -159,7 +169,7 @@ export const TextEditor = ({
           Drop to attach
         </div>
       )}
-      <div id={toolbarId} className="qmail-toolbar">
+      <div id={toolbarId} className="qmail-toolbar" hidden={!showToolbar}>
         <div className="qmail-toolbar-row">
           <span className="ql-formats">
             {control("ql-bold", "Bold")}

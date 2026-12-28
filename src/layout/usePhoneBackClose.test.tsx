@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { BACK_STATE_KEY, hasSubPaneEntry, subPaneOf, usePhoneBackClose } from './usePhoneBackClose'
 import { topBackLayer } from './backStack'
+import { OverlayBackClose } from './OverlayBackClose'
 
 function Harness({ activeKey, onBack, enabled = true }: { activeKey: string | null; onBack: () => void; enabled?: boolean }) {
   usePhoneBackClose({ enabled, activeKey, onBack })
@@ -131,5 +132,77 @@ describe('usePhoneBackClose', () => {
     expect(subPaneOf({ other: 1 })).toBeNull()
     expect(subPaneOf(null)).toBeNull()
     expect(subPaneOf('message')).toBeNull()
+  })
+
+  it('closes the pane at the first Back after a sheet was closed with its own button', () => {
+    const onBack = vi.fn()
+    const page = (sheet: boolean) => (
+      <MemoryRouter initialEntries={['/']}>
+        <Harness activeKey="message" onBack={onBack} />
+        <OverlayBackClose open={sheet} onClose={onSheetBack} />
+      </MemoryRouter>
+    )
+    const onSheetBack = vi.fn()
+    const { rerender } = render(page(false))
+    rerender(page(true))
+    rerender(page(false))
+    pressBack()
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(onSheetBack).not.toHaveBeenCalled()
+  })
+
+  it('leaves the pane alone when Back closes the sheet itself', () => {
+    const onBack = vi.fn()
+    const onSheetBack = vi.fn()
+    const page = (sheet: boolean) => (
+      <MemoryRouter initialEntries={['/']}>
+        <Harness activeKey="message" onBack={onBack} />
+        <OverlayBackClose open={sheet} onClose={onSheetBack} />
+      </MemoryRouter>
+    )
+    const { rerender } = render(page(false))
+    rerender(page(true))
+    pressBack()
+    expect(onSheetBack).toHaveBeenCalledTimes(1)
+    expect(onBack).not.toHaveBeenCalled()
+  })
+
+  it('takes no change of pane for a Back press where the page renders at a given location, as in App', () => {
+    const onBack = vi.fn()
+    function App({ activeKey }: { activeKey: string }) {
+      return (
+        <Routes location={useLocation()}>
+          <Route path="*" element={<Harness activeKey={activeKey} onBack={onBack} />} />
+        </Routes>
+      )
+    }
+    const page = (activeKey: string) => (
+      <MemoryRouter initialEntries={['/']}>
+        <App activeKey={activeKey} />
+      </MemoryRouter>
+    )
+    const { rerender } = render(page('conversation'))
+    rerender(page('conversation-compose'))
+    expect(state()[BACK_STATE_KEY]).toBe('conversation-compose')
+    expect(type()).toBe('POP')
+    expect(onBack).not.toHaveBeenCalled()
+    pressBack()
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it('needs one Back after a pane closed together with its full-screen layer', () => {
+    const onBack = vi.fn()
+    const page = (activeKey: string, layer: boolean) => (
+      <MemoryRouter initialEntries={['/']}>
+        <Harness activeKey={activeKey} onBack={onBack} />
+        {layer && <OverlayBackClose open onClose={() => {}} />}
+      </MemoryRouter>
+    )
+    const { rerender } = render(page('conversation-compose', false))
+    rerender(page('conversation-compose', true))
+    rerender(page('conversation', false))
+    expect(state()).toEqual({ [BACK_STATE_KEY]: 'conversation' })
+    pressBack()
+    expect(onBack).toHaveBeenCalledTimes(1)
   })
 })

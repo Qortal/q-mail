@@ -106,6 +106,15 @@ describe('fetching', () => {
     expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(2)
   })
 
+  it('does not remember a header loaded without its title', async () => {
+    mockFetchRoute('/arbitrary/resources/search?', [header('t1', undefined)])
+    mockQortalAction('FETCH_QDN_RESOURCE', { title: 'From JSON' })
+    await fetchThreadPage(group, { titles: false })
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(0)
+    const found = await fetchThreadHeader(group, 'qortal_qmail_thread_group1_t1')
+    expect(found?.threadData.title).toBe('From JSON')
+  })
+
   it('reports hasMore on a full page', async () => {
     mockFetchRoute('/arbitrary/resources/search?', Array.from({ length: 20 }, (_, i) => header(`t${i}`, `T${i}`)))
     const page = await fetchThreadPage(group)

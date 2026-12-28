@@ -11,7 +11,7 @@ import { usePolling } from '../../hooks/usePolling'
 import { setNotification } from '../../state/features/notificationsSlice'
 import { objectToBase64 } from '../../utils/toBase64'
 import { parseSentRecipientFromIdentifier } from './mailIdentifier'
-import { searchNamesQuery } from '../../utils/nameCache'
+import { resolveName, searchNamesQuery } from '../../utils/nameCache'
 import {
   SENT_DELETED_TAG,
   SENT_DELETED_TITLE,
@@ -74,29 +74,6 @@ const getAccountPublicKey = async (address: string): Promise<string | null> => {
   return publicKey || null
 }
 
-const resolveRecipientByName = async (
-  recipientName: string
-): Promise<ResolvedRecipientInfo | null> => {
-  const normalizedName = toStringOrEmpty(recipientName)
-  if (!normalizedName) return null
-
-  const nameData = await qortalRequest({
-    action: 'GET_NAME_DATA',
-    name: normalizedName,
-  })
-  const owner = toStringOrEmpty(nameData?.owner)
-  if (!owner) return null
-
-  const publicKey = await getAccountPublicKey(owner)
-  if (!publicKey) return null
-
-  return {
-    name: normalizedName,
-    address: owner,
-    publicKey,
-  }
-}
-
 const resolveRecipientFromIdentifier = async (
   messageIdentifier: string
 ): Promise<ResolvedRecipientInfo | null> => {
@@ -110,9 +87,10 @@ const resolveRecipientFromIdentifier = async (
     return null
   }
 
-  // Alias-format identifiers only include the recipient name.
+  // Alias-format identifiers only include the alias, which says nothing about
+  // whose it is: it may be no registered name, or somebody else's.
   if (!normalizedAddressSuffix) {
-    return resolveRecipientByName(normalizedRecipientName)
+    return null
   }
 
   const searchResults = await qortalRequest({
@@ -162,15 +140,14 @@ const resolveRecipientFromCachedMessage = async (
   hashMapMailMessages: Record<string, any>
 ): Promise<ResolvedRecipientInfo | null> => {
   const cachedMessage = hashMapMailMessages?.[messageIdentifier]
-  if (!cachedMessage) return null
+  // Only a decrypted message names its recipient. Without that, the entry just
+  // has the opener's "to" label, which is the alias for mail sent to one.
+  if (!cachedMessage?.isValid || cachedMessage.unableToDecrypt) return null
 
-  const recipientName =
-    toStringOrEmpty(cachedMessage?.recipient) ||
-    toStringOrEmpty(cachedMessage?.to)
-
+  const recipientName = toStringOrEmpty(cachedMessage.recipient)
   if (!recipientName) return null
 
-  return resolveRecipientByName(recipientName)
+  return resolveName(recipientName)
 }
 
 export const SentMail = ({

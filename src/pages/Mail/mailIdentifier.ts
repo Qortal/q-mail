@@ -112,3 +112,10 @@ export const getSentRecipientDisplayLabel = (identifier: string): string => {
 
   return "Unknown recipient";
 };
+
+/** Whether two rows are copies of one mail: same publisher, same send id. */
+export const isSameMail = (a: any, b: any): boolean => {
+  const sendIdOf = (row: any) => String(row?.id || row?.identifier || "").match(/_mail_([^_]+)$/)?.[1];
+  const sendId = sendIdOf(a);
+  return Boolean(sendId) && sendId === sendIdOf(b) && String(a?.user || "").toLowerCase() === String(b?.user || "").toLowerCase();
+};

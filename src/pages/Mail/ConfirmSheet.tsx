@@ -5,6 +5,7 @@
  */
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from "@mui/material";
+import { OverlayBackClose } from "../../layout/OverlayBackClose";
 import { useLayoutMode } from "../../layout/useLayoutMode";
 
 export interface ConfirmSheetProps {
@@ -31,6 +32,8 @@ export function ConfirmSheet({
 }: ConfirmSheetProps) {
   const isPhone = useLayoutMode() === "phone";
   return (
+    <>
+    <OverlayBackClose open={open} onClose={onCancel} enabled={isPhone} />
     <Dialog
       open={open}
       onClose={onCancel}
@@ -107,6 +110,7 @@ export function ConfirmSheet({
         </Button>
       </DialogActions>
     </Dialog>
+    </>
   );
 }
 

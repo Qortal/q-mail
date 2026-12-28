@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { useState } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { mockQortalAction, qortalCalls } from '../../../test/setup'
 import { resetNameCache } from '../../../utils/nameCache'
 import { IMPOSTOR, isStruck, nameElement } from '../../../test/hiddenNames'
@@ -50,6 +50,46 @@ describe('ChipInputComponent (Cc / Bcc names)', () => {
     add('CARL')
     await waitFor(() => expect((input as HTMLInputElement).value).toBe(''))
     expect(qortalCalls('GET_NAME_DATA')).toHaveLength(1)
+  })
+
+  it('adds nothing once the row is closed', async () => {
+    let answer: (value: unknown) => void = () => {}
+    mockQortalAction('GET_NAME_DATA', () => new Promise((resolve) => (answer = resolve)))
+    const setChips = vi.fn()
+    const onPending = vi.fn()
+    const view = render(<ChipInputComponent chips={[]} setChips={setChips} inputLabel="Cc name" onPendingChange={onPending} />)
+    add('carl')
+    await waitFor(() => expect(qortalCalls('GET_NAME_DATA')).toHaveLength(1))
+    view.unmount()
+    expect(onPending).toHaveBeenLastCalledWith('')
+    await act(async () => {
+      answer({ name: 'Carl', owner: 'QCARL' })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(qortalCalls('GET_ACCOUNT_DATA')).toHaveLength(1)
+    expect(setChips).not.toHaveBeenCalled()
+  })
+
+  it('keeps names that were added while a typed name was being checked', async () => {
+    let answer: (value: unknown) => void = () => {}
+    mockQortalAction('GET_NAME_DATA', () => new Promise((resolve) => (answer = resolve)))
+    let addOther: () => void = () => {}
+    function Filled() {
+      const [chips, setChips] = useState<NameChip[]>([])
+      addOther = () => setChips((current) => [...current, { name: 'Bob', publicKey: 'pkBob', address: 'QBOB' }])
+      return (
+        <>
+          <ChipInputComponent chips={chips} setChips={setChips} inputLabel="Cc name" />
+          <output data-testid="chips">{chips.map((chip) => chip.name).join()}</output>
+        </>
+      )
+    }
+    render(<Filled />)
+    add('carl')
+    await waitFor(() => expect(qortalCalls('GET_NAME_DATA')).toHaveLength(1))
+    act(() => addOther())
+    await act(async () => answer({ name: 'Carl', owner: 'QCARL' }))
+    await waitFor(() => expect(screen.getByTestId('chips').textContent).toBe('Bob,Carl'))
   })
 
   it('shows an unknown name or a missing key inline, next to the field', async () => {

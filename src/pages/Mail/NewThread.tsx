@@ -36,12 +36,16 @@ import { composeItemsFromFiles, withinSizeLimit } from "./composeFiles";
 import { AttachDropZone } from "./AttachDropZone";
 import { CreateThreadIcon } from "../../assets/svgs/CreateThreadIcon";
 import { MultiplePublish } from "../../components/common/MultiplePublish/MultiplePublish";
+import useConfirmationModal from "../../hooks/useConfirmModal";
 import {
+  TOO_BIG_QUESTION,
   createComposeDraftId,
   deleteComposeDraft,
+  isOnlyQuote,
   readComposeDrafts,
   saveComposeDraft,
   threadDraftKey,
+  threadDraftWithQuote,
   type StoredComposeDraft,
 } from "./composeDrafts";
 const uid = new ShortUniqueId();
@@ -54,6 +58,8 @@ interface NewMessageProps {
   messageCallback?: (val: any) => void;
   threadCallback?: (val: any)=> void;
   refreshLatestThreads?: () => void;
+  /** It listens for its open event now (it loads lazily). */
+  onReady?: () => void;
   members: any;
 }
 const maxSize = 25 * 1024 * 1024; // 25 MB in bytes
@@ -63,7 +69,8 @@ export const NewThread = ({
   currentThread,
   isMessage = false,
   messageCallback,
-  threadCallback
+  threadCallback,
+  onReady
 }: NewMessageProps) => {
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [value, setValue] = useState("");
@@ -81,6 +88,13 @@ export const NewThread = ({
   // The MAIL thread header goes out after the post batch succeeds (Bugs #21).
   const pendingThreadHeaderRef = useRef<any>(null);
   const isHydratingDraftRef = useRef(false);
+  // Written since it opened: closing a stored draft untouched leaves it as it is.
+  const changedRef = useRef(false);
+  // The quote Reply opened the composer with: a stored draft is loaded
+  // together with it, and on its own it is not worth a draft.
+  const replyQuoteRef = useRef("");
+  // Something was added since Reply opened the composer.
+  const answerStartedRef = useRef(false);
 
   // Thread-post drafts share the mail drafts store (additive `kind: "thread"`),
   // keyed by group and thread, so the Drafts mailbox lists them too.
@@ -99,7 +113,7 @@ export const NewThread = ({
     const stored = readComposeDrafts(user.address)[draftKey];
     if (!stored) return;
     isHydratingDraftRef.current = true;
-    setValue(stored.value || "");
+    setValue(threadDraftWithQuote(stored, replyQuoteRef.current));
     if (!isMessage) setThreadTitle(stored.threadTitle || stored.subject || "");
     setDraftSavedAt(stored.updatedAt || null);
     window.setTimeout(() => {
@@ -107,19 +121,20 @@ export const NewThread = ({
     }, 0);
   }, [draftKey, isMessage, isOpen, user?.address]);
 
-  useEffect(() => {
-    if (!isOpen || !draftKey || !user?.address || isHydratingDraftRef.current) return;
-    const address = user.address;
-    const timeout = window.setTimeout(() => {
-      const hasText = Boolean(value.replace(/<[^>]*>/g, "").trim() || threadTitle.trim());
-      if (!hasText) {
+  /** False when the post could not be stored: it is too big, or storage is blocked. */
+  const saveDraft = useCallback((): boolean => {
+      if (!isOpen || !draftKey || !user?.address || isHydratingDraftRef.current) return true;
+      const address = user.address;
+      if (replyQuoteRef.current && !answerStartedRef.current) return true;
+      const hasText = Boolean(value.replace(/<[^>]*>/g, "").trim() || /<img\b/i.test(value) || threadTitle.trim());
+      if (!hasText || (!attachments.length && isOnlyQuote(value, replyQuoteRef.current))) {
         deleteComposeDraft(address, draftKey);
         setDraftSavedAt(null);
-        return;
+        return true;
       }
       const updatedAt = Date.now();
       const fromName = user?.name || "";
-      if (!fromName) return;
+      if (!fromName) return true;
       const draft: StoredComposeDraft = {
         draftId: createComposeDraftId(fromName, groupName, updatedAt),
         fromName,
@@ -136,6 +151,7 @@ export const NewThread = ({
         groupName,
         threadId: isMessage ? currentThread?.threadId || null : null,
         threadTitle: isMessage ? currentThread?.threadData?.title || "" : threadTitle,
+        written: true,
       };
       if (attachments.length) {
         draft.attachments = attachments.map(item => ({
@@ -144,10 +160,9 @@ export const NewThread = ({
           type: item?.file?.type || null,
         }));
       }
-      saveComposeDraft(address, draftKey, draft);
-      setDraftSavedAt(updatedAt);
-    }, 350);
-    return () => window.clearTimeout(timeout);
+      const stored = saveComposeDraft(address, draftKey, draft);
+      setDraftSavedAt(stored ? updatedAt : null);
+      return stored;
   }, [
     attachments,
     currentThread?.threadData?.title,
@@ -162,6 +177,21 @@ export const NewThread = ({
     user?.name,
     value,
   ]);
+
+  useEffect(() => {
+    if (!isOpen || !draftKey || !user?.address || isHydratingDraftRef.current) return;
+    if (attachments.length) answerStartedRef.current = true;
+    changedRef.current = true;
+    const timeout = window.setTimeout(saveDraft, 350);
+    return () => window.clearTimeout(timeout);
+  }, [attachments.length, draftKey, isOpen, saveDraft, user?.address]);
+
+  const { Modal: TooBigModal, showModal: showTooBigModal } = useConfirmationModal(TOO_BIG_QUESTION);
+  /** The X, Escape or a click beside it: asks when no draft keeps the text. */
+  const requestClose = async () => {
+    if (changedRef.current && !saveDraft() && !(await showTooBigModal())) return;
+    closeModal();
+  };
 
   const discardDraft = () => {
     if (draftKey && user?.address) deleteComposeDraft(user.address, draftKey);
@@ -197,6 +227,8 @@ export const NewThread = ({
     setAttachments([]);
     setSubject("");
     setValue("");
+    replyQuoteRef.current = "";
+    changedRef.current = false;
     setIsOpen(false);
   };
 
@@ -214,6 +246,8 @@ export const NewThread = ({
       // Reply to a post: the thread screen passes a quote block to prefill.
       const quoteHtml = event?.detail?.quoteHtml;
       if (typeof quoteHtml === "string" && quoteHtml) {
+        replyQuoteRef.current = quoteHtml;
+        answerStartedRef.current = false;
         setValue(prev => (prev ? `${prev}${quoteHtml}` : quoteHtml));
       }
       setIsOpen(true);
@@ -227,6 +261,8 @@ export const NewThread = ({
       unsubscribeFromEvent("openNewThreadMessageModal", openModalPostFromEvent);
     };
   }, [openModalPostFromEvent]);
+
+  useEffect(() => onReady?.(), [onReady]);
 
   async function publishQDNResource() {
     let name: string = "";
@@ -458,7 +494,9 @@ export const NewThread = ({
           // });
         }
 
-        closeModal();
+        // Hub can still say no: then the draft has the post, or, when it has
+        // no room for it, the composer stays open.
+        if (!changedRef.current || saveDraft()) closeModal();
       }
     } catch (error: any) {
       let notificationObj = null;
@@ -508,7 +546,7 @@ export const NewThread = ({
     >
       <ReusableModal
         open={isOpen}
-        onClose={closeModal}
+        onClose={() => void requestClose()}
         customStyles={
           isMobile
             ? {
@@ -552,7 +590,7 @@ export const NewThread = ({
           <NewMessageHeaderP>
             {isMessage ? "Post Message" : "New Thread"}
           </NewMessageHeaderP>
-          <CloseContainer onClick={closeModal}>
+          <CloseContainer onClick={() => void requestClose()}>
           <NewMessageCloseImg  src={ModalCloseSVG} />
           </CloseContainer>
         </InstanceListHeader>
@@ -637,7 +675,8 @@ export const NewThread = ({
                 }
               }}
               inlineContent={value}
-              setInlineContent={(val: any) => {
+              setInlineContent={(val: any, source?: string) => {
+                if (source === "user") answerStartedRef.current = true;
                 setValue(val);
               }}
               placeholder={isMessage ? "Write your post here" : "Write the first post here"}
@@ -729,6 +768,7 @@ export const NewThread = ({
         </InstanceFooter>
        
       </ReusableModal>
+      <TooBigModal />
       {isOpenMultiplePublish && (
         <MultiplePublish
           isOpen={isOpenMultiplePublish}

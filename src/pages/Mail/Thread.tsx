@@ -1,6 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
-import { Box, Button, Skeleton } from "@mui/material";
+import { Box, Button, Paper, Skeleton, Typography } from "@mui/material";
 import ForumOutlinedIcon from "@mui/icons-material/ForumOutlined";
 import SendOutlinedIcon from "@mui/icons-material/SendOutlined";
 import { RootState } from "../../state/store";
@@ -9,6 +9,8 @@ import { base64ToUint8Array, uint8ArrayToObject } from "../../utils/toBase64";
 import { addToHashMapMail } from "../../state/features/mailSlice";
 import { executeEvent } from "../../utils/events";
 import { extractTextFromSlate } from "../../utils/extractTextFromSlate";
+import { isDeletedBody } from "../../utils/fetchMail";
+import { isHubTimeout } from "../../utils/hubErrors";
 import { formatFullTimestamp } from "../../utils/time";
 import { searchResources } from "../../utils/qdnSearch";
 import { usePolling } from "../../hooks/usePolling";
@@ -16,6 +18,7 @@ import { useGroupMembers } from "../../hooks/useGroupMembers";
 import { PaneHeader } from "../../layout/PaneHeader";
 import { PaneScroll } from "../../layout/MailShell";
 import { EmptyState, ErrorState } from "../../layout/states";
+import { NameText } from "../../components/common/NameText";
 import { ShowMessage } from "./ShowMessageWithoutModal";
 import {
   THREAD_MESSAGE_PAGE_SIZE,
@@ -32,8 +35,19 @@ const NewThread = React.lazy(() => import("./NewThread").then((module) => ({ def
 export const THREAD_POLL_MS = 10_000;
 export const THREAD_POLL_MAX_MS = 90_000;
 const DECRYPT_CONCURRENCY = 4;
+/** How often a post is asked for (when the thread opens, then with the poll) before it is called unavailable. */
+export const POST_FETCH_ATTEMPTS = 4;
 const QUOTE_MAX_CHARS = 400;
 const QUOTE_MAX_LINES = 6;
+
+/** Why a post has no body to show, once that is settled. */
+type PostProblem = "removed" | "undecryptable" | "unavailable";
+
+const POST_PROBLEM_TEXT: Record<PostProblem, string> = {
+  removed: "This post was removed by its author.",
+  undecryptable: "This post can't be decrypted. It was not encrypted to your key.",
+  unavailable: "Not available on your node right now.",
+};
 
 interface ThreadProps {
   currentThread: any;
@@ -82,12 +96,14 @@ export const buildReplyQuoteHtml = (message: any): string => {
   return `<blockquote>On ${escapeHtml(when)}, ${escapeHtml(author)} wrote:</blockquote>${body}<p><br></p>`;
 };
 
-/** Keep only the rows newer than the newest known post (fixes the `slice(0, -1)` of the original poll). */
-export const newerRows = (rows: any[], newestKnownId: string | undefined, knownIds: Set<string>): any[] => {
-  const index = newestKnownId ? rows.findIndex((row) => row?.identifier === newestKnownId) : -1;
-  const sliceLength = index === -1 ? rows.length : index;
-  return rows.slice(0, sliceLength).filter((row) => row?.identifier && !knownIds.has(row.identifier));
-};
+/**
+ * The rows not shown yet, wherever they are in the page: a post can reach the
+ * node after a newer one, for example one made just before the user's own.
+ */
+export const newerRows = (rows: any[], knownIds: Set<string>): any[] =>
+  rows.filter((row) => row?.identifier && !knownIds.has(row.identifier));
+
+const byCreatedDescending = (a: any, b: any): number => (Number(b?.created) || 0) - (Number(a?.created) || 0);
 
 async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
@@ -125,14 +141,23 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [composerMounted, setComposerMounted] = useState(false);
+  const [composerReady, setComposerReady] = useState(false);
+  const onComposerReady = useCallback(() => setComposerReady(true), []);
   const [pendingComposer, setPendingComposer] = useState<{ quoteHtml?: string } | null>(null);
   const generation = useRef(0);
   const hashMapRef = useRef(hashMapMailMessages);
   hashMapRef.current = hashMapMailMessages;
+  const [postProblems, setPostProblems] = useState<Record<string, PostProblem>>({});
+  const failedAttemptsRef = useRef(new Map<string, number>());
+  const requestedRef = useRef(new Set<string>());
 
   const decryptMessage = useCallback(
     async (row: any) => {
-      if (!row?.identifier || hashMapRef.current[row.identifier]) return;
+      const identifier = row?.identifier;
+      if (!identifier || hashMapRef.current[identifier] || requestedRef.current.has(identifier)) return;
+      const settle = (problem: PostProblem) => setPostProblems((current) => ({ ...current, [identifier]: problem }));
+      let isFetched = false;
+      requestedRef.current.add(identifier);
       try {
         const messageRes = await qortalRequest({
           action: "FETCH_QDN_RESOURCE",
@@ -141,6 +166,11 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
           identifier: row.identifier,
           encoding: "base64",
         });
+        if (isDeletedBody(messageRes)) {
+          settle("removed");
+          return;
+        }
+        isFetched = true;
         const decryptRequest: any = { action: "DECRYPT_DATA", encryptedData: messageRes };
         const resDecrypt = await qortalRequest(decryptRequest);
         const decoded = uint8ArrayToObject(base64ToUint8Array(resDecrypt));
@@ -158,8 +188,17 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
             id: row.identifier,
           })
         );
-      } catch {
-        /* stays a skeleton; the next poll or reopen tries again */
+      } catch (postError) {
+        if (isFetched && !isHubTimeout(postError)) {
+          settle("undecryptable");
+          return;
+        }
+        // Not on the node yet: stays a skeleton while the next polls try again.
+        const failed = (failedAttemptsRef.current.get(identifier) ?? 0) + 1;
+        failedAttemptsRef.current.set(identifier, failed);
+        if (failed >= POST_FETCH_ATTEMPTS) settle("unavailable");
+      } finally {
+        requestedRef.current.delete(identifier);
       }
     },
     [dispatch]
@@ -167,6 +206,16 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
 
   const decryptAll = useCallback(
     (rows: any[]) => runWithConcurrency(rows.filter((row) => !hashMapRef.current[row?.identifier]), DECRYPT_CONCURRENCY, decryptMessage),
+    [decryptMessage]
+  );
+
+  /** One more try; if it fails, the post says "not available" again. */
+  const retryPost = useCallback(
+    (row: any) => {
+      failedAttemptsRef.current.set(row.identifier, POST_FETCH_ATTEMPTS - 1);
+      setPostProblems(({ [row.identifier]: _retried, ...others }) => others);
+      void decryptMessage(row);
+    },
     [decryptMessage]
   );
 
@@ -206,6 +255,8 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
   useEffect(() => {
     setMessages([]);
     setHasMore(false);
+    setPostProblems({});
+    failedAttemptsRef.current.clear();
     setComposerMounted(false);
     setPendingComposer(null);
     if (!user?.name || !threadId) return;
@@ -217,16 +268,20 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
     if (!groupId || !token) return false;
     const rows = await searchResources<any>(threadMessagesSearchParams(groupId, token, 0), { ttlMs: 0 });
     const current = messagesRef.current;
-    const fresh = newerRows(rows, current[0]?.identifier, new Set(current.map((row) => row.identifier)));
+    const fresh = newerRows(rows, new Set(current.map((row) => row.identifier)));
+    // Posts that could not be fetched before are tried again, once the last round is done.
+    const waiting = requestedRef.current.size
+      ? []
+      : current.filter((row) => !hashMapRef.current[row.identifier] && !postProblems[row.identifier]);
+    void decryptAll([...fresh, ...waiting]);
     if (!fresh.length) return false;
     setMessages((existing) => {
       const known = new Set(existing.map((row) => row.identifier));
-      return [...fresh.filter((row) => !known.has(row.identifier)), ...existing];
+      return [...fresh.filter((row) => !known.has(row.identifier)), ...existing].sort(byCreatedDescending);
     });
-    void decryptAll(fresh);
     if (user?.name) saveThreadViewed(user.name, groupId, threadId);
     return true;
-  }, [decryptAll, groupId, threadId, token, user?.name]);
+  }, [decryptAll, groupId, postProblems, threadId, token, user?.name]);
 
   usePolling(checkNewPosts, {
     intervalMs: THREAD_POLL_MS,
@@ -239,15 +294,15 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
     setComposerMounted(true);
   }, []);
 
-  // Once the (lazy) composer is mounted, ask it to open with the pending quote.
+  // Once the (lazy) composer has loaded and listens, ask it to open with the pending quote.
   useEffect(() => {
-    if (!composerMounted || !pendingComposer) return;
+    if (!composerReady || !pendingComposer) return;
     const timer = setTimeout(() => {
       executeEvent("openNewThreadMessageModal", { quoteHtml: pendingComposer.quoteHtml });
       setPendingComposer(null);
     }, 0);
     return () => clearTimeout(timer);
-  }, [composerMounted, pendingComposer]);
+  }, [composerReady, pendingComposer]);
 
   const messageCallback = useCallback(
     (msg: any) => {
@@ -314,6 +369,32 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
         {chronological.map((row) => {
           const full = hashMapMailMessages[row?.identifier];
           if (full) return <ShowMessage key={row.identifier} message={full} onReply={(msg) => openComposer(buildReplyQuoteHtml(msg))} />;
+          const problem = postProblems[row?.identifier];
+          if (problem) {
+            return (
+              <Paper
+                key={row.identifier}
+                component="article"
+                variant="outlined"
+                aria-label={row.name ? `Post by ${row.name}` : "Post"}
+                sx={{ p: { xs: 1.5, sm: 2 }, borderRadius: 3, overflowWrap: "anywhere" }}
+              >
+                {row.name && (
+                  <Typography sx={{ fontWeight: 700 }}>
+                    <NameText name={row.name} />
+                  </Typography>
+                )}
+                <Typography variant="body2" color="text.secondary">
+                  {POST_PROBLEM_TEXT[problem]}
+                </Typography>
+                {problem === "unavailable" && (
+                  <Button variant="outlined" onClick={() => retryPost(row)} sx={{ minHeight: 44, mt: 1 }}>
+                    Retry
+                  </Button>
+                )}
+              </Paper>
+            );
+          }
           return (
             <Skeleton
               key={row?.identifier}
@@ -340,6 +421,7 @@ export const Thread = ({ currentThread, groupInfo, closeThread, members, backLab
             currentThread={currentThread}
             messageCallback={messageCallback}
             members={composerMembers ?? {}}
+            onReady={onComposerReady}
           />
         </Suspense>
       )}

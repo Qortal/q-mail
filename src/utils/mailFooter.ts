@@ -116,22 +116,42 @@ export const writeMailFooter = (
   }
 };
 
+const sameFooter = (
+  a: MailFooterSettings,
+  b: MailFooterSettings
+): boolean => {
+  const aNames = Object.keys(a.byName);
+  return (
+    a.default === b.default &&
+    a.inReplies === b.inReplies &&
+    aNames.length === Object.keys(b.byName).length &&
+    aNames.every(name => a.byName[name] === b.byName[name])
+  );
+};
+
 /**
- * The published footer, applied only when this device has never set one: a
- * local footer is never overwritten silently. "Set" means the storage key
+ * The published footer, applied only when this device has never set one, or
+ * still has the one in `known` (the footer last in sync): a footer changed
+ * here is never overwritten silently. "Set" means the storage key
  * exists, because writeMailFooter stores it even when the footer is cleared,
  * so a deliberately deleted footer stays deleted (and a publish then sends no
  * footer). Returns true when it was applied.
  */
 export const applyPublishedFooter = (
   address: string | null | undefined,
-  published: MailFooterSettings | null | undefined
+  published: MailFooterSettings | null | undefined,
+  known?: MailFooterSettings | null
 ): boolean => {
   if (!address || isMailFooterEmpty(published)) return false;
   const key = mailFooterStorageKey(address);
   if (!key) return false;
   try {
-    if (localStorage.getItem(key) !== null) return false;
+    if (
+      localStorage.getItem(key) !== null &&
+      !(known && sameFooter(readMailFooter(address), known))
+    ) {
+      return false;
+    }
   } catch {
     return false;
   }
@@ -212,6 +232,14 @@ export const buildNewMessageBody = (footerBlock: string): string =>
   footerBlock ? `<p><br></p>${footerBlock}` : "";
 
 const EMPTY_LINE = "<p><br></p>";
+
+/** How many characters of a body, as the editor counts them, the footer at its end takes; 0 when it isn't there. */
+export const footerLengthIn = (body: string, footerBlock: string): number => {
+  if (!footerBlock || !body.endsWith(footerBlock)) return 0;
+  const lines = footerBlock.replace(/<\/p>$/, "").split("</p>");
+  const text = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  return lines.reduce((length, line) => length + text(line).length + 1, 0);
+};
 
 /**
  * Swap the footer block in a body (the From name changed). Returns the new

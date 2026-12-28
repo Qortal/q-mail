@@ -5,24 +5,27 @@
  * at runtime and are gone; the two mail functions below are unchanged.
  */
 import React from 'react'
-import { useDispatch, useSelector } from 'react-redux'
+import { useDispatch, useSelector, useStore } from 'react-redux'
 import { BlogPost } from '../state/features/blogSlice'
 import { RootState } from '../state/store'
 import { upsertMessages, upsertMessagesBeginning } from '../state/features/mailSlice'
 import { MAIL_SERVICE_TYPE } from '../constants/mail'
+import { searchNewMail } from '../utils/mailInbox'
 import { searchResources } from '../utils/qdnSearch'
 
 export const useFetchMail = () => {
   const dispatch = useDispatch()
+  const store = useStore<RootState>()
   const mailMessages = useSelector(
     (state: RootState) => state.mail.mailMessages
   )
 
   /**
    * The new-mail poll for the primary name: one limit-20 search (always to the
-   * node, TTL 0). Resolves to the number of messages added. Unlike the original,
-   * it does not give up when the newest known message is not among the 20 (or
-   * the inbox is empty): every unknown row is added instead (Bugs #20).
+   * node, TTL 0), and older pages when all 20 are new. Resolves to the number
+   * of messages added. Every unknown row is added (Bugs #20), also one dated
+   * before mail already shown: it can reach the node later than newer mail.
+   * Mail found to be deleted by its sender stays out.
    */
   const checkNewMessages = React.useCallback(
     async (recipientName: string, recipientAddress: string): Promise<number> => {
@@ -31,29 +34,25 @@ export const useFetchMail = () => {
           0,
           20
         )}_${recipientAddress.slice(-6)}_mail_`
-        const responseData = await searchResources(
+        const knownIds = new Set(mailMessages.map((item: any) => item?.id))
+        const responseData = await searchNewMail(
           {
             mode: 'ALL',
             service: MAIL_SERVICE_TYPE,
             query,
-            limit: 20,
             includemetadata: true,
             reverse: true,
             excludeblocked: true
           },
+          (item: any) => Boolean(item?.identifier),
+          knownIds,
           { ttlMs: 0 }
         )
-        const latestPost = mailMessages[0]
-        const findPost = latestPost
-          ? responseData.findIndex(
-              (item: any) => item?.identifier === latestPost?.id
-            )
-          : -1
-        const knownIds = new Set(mailMessages.map((item: any) => item?.id))
-        const newArray = (findPost === -1
-          ? responseData
-          : responseData.slice(0, findPost)
-        ).filter((item: any) => item?.identifier && !knownIds.has(item.identifier))
+        const opened: Record<string, any> = store.getState().mail.hashMapMailMessages
+        const newArray = responseData.filter(
+          (item: any) =>
+            item?.identifier && !knownIds.has(item.identifier) && opened[item.identifier]?.deleted !== true
+        )
         if (!newArray.length) return 0
         const structureData = newArray.map((post: any): BlogPost => {
           return {
@@ -74,7 +73,7 @@ export const useFetchMail = () => {
         return 0
       }
     },
-    [dispatch, mailMessages]
+    [dispatch, mailMessages, store]
   )
 
 

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { HubThemeProvider } from '../../hub-theme'
@@ -15,7 +15,7 @@ import { resetGroupMembersCache } from '../../utils/groupMembersCache'
 import { resetThreadDataCache } from './threadData'
 import { resetAvatarAttempts } from './ThreadAvatar'
 import { readViewedThreads } from './threadUnread'
-import { Thread, buildReplyQuoteHtml, newerRows, postPlainText } from './Thread'
+import { POST_FETCH_ATTEMPTS, THREAD_POLL_MS, Thread, buildReplyQuoteHtml, newerRows, postPlainText } from './Thread'
 
 function makeStore() {
   const store = configureStore({
@@ -131,19 +131,145 @@ describe('Thread screen', () => {
   })
 })
 
+describe('Thread poll', () => {
+  beforeEach(() => {
+    resetSearchCache()
+    resetThreadDataCache()
+    resetGroupMembersCache()
+    resetAvatarAttempts()
+    mockQortalAction('GET_QDN_RESOURCE_URL', () => '')
+    mockQortalAction('GET_ACCOUNT_DATA', (request: Record<string, any>) => ({ publicKey: `PK_${request.address}` }))
+    mockFetchRoute(/^\/groups\/members\//, { members: [{ member: 'QBob' }] })
+    mockFetchRoute(/^\/names\/address\//, [{ name: 'bob' }])
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    resetSearchCache()
+  })
+
+  const tick = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  const renderThread = () =>
+    render(
+      <Provider store={makeStore()}>
+        <HubThemeProvider storageKey={THEME_STORAGE_KEY} config={themeConfig}>
+          <Thread currentThread={currentThread} groupInfo={groupInfo} closeThread={() => {}} />
+        </HubThemeProvider>
+      </Provider>
+    )
+
+  it('adds a post that is older than the newest one shown, in its place', async () => {
+    const rows = [row('mine', 4_000, 'alice'), row('m1', 2_000)]
+    mockPosts(rows, { m1: 'First post', late: 'Late post', mine: 'My post' })
+    renderThread()
+    await tick(0)
+    expect(screen.getByText('My post')).toBeTruthy()
+    // Made before the newest post, but the node has it only now.
+    rows.splice(1, 0, row('late', 3_000))
+    await tick(THREAD_POLL_MS * 1.2)
+    const posts = screen.getAllByRole('article').map((node) => node.textContent)
+    expect(posts).toHaveLength(3)
+    expect(posts[0]).toContain('First post')
+    expect(posts[1]).toContain('Late post')
+    expect(posts[2]).toContain('My post')
+  })
+
+  it('fetches a post again with the next polls while the node has not got it yet', async () => {
+    mockPosts([row('m1', 2_000)], { m1: 'First post' })
+    let available = false
+    mockQortalAction('FETCH_QDN_RESOURCE', (request: Record<string, any>) => {
+      if (!available) throw { error: 1401, message: 'Data unavailable. Please try again later.' }
+      return `enc:${request.identifier}`
+    })
+    renderThread()
+    await tick(0)
+    expect(screen.getByLabelText('Decrypting post')).toBeTruthy()
+    available = true
+    await tick(THREAD_POLL_MS * 1.2)
+    expect(screen.getByText('First post')).toBeTruthy()
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(2)
+  })
+
+  it('says a post is not available after a few tries, and tries again on Retry', async () => {
+    mockPosts([row('m1', 2_000)], { m1: 'First post' })
+    let available = false
+    mockQortalAction('FETCH_QDN_RESOURCE', (request: Record<string, any>) => {
+      if (!available) throw { error: 1401, message: 'Data unavailable. Please try again later.' }
+      return `enc:${request.identifier}`
+    })
+    renderThread()
+    await tick(0)
+    await tick(10 * THREAD_POLL_MS)
+    expect(screen.getByText('Not available on your node right now.')).toBeTruthy()
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(POST_FETCH_ATTEMPTS)
+    // No more requests until the user asks.
+    await tick(20 * THREAD_POLL_MS)
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(POST_FETCH_ATTEMPTS)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await tick(0)
+    expect(screen.getByText('Not available on your node right now.')).toBeTruthy()
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(POST_FETCH_ATTEMPTS + 1)
+    available = true
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await tick(0)
+    expect(screen.getByText('First post')).toBeTruthy()
+    expect(screen.queryByText('Not available on your node right now.')).toBeNull()
+  })
+
+  it('does not ask twice for a post while the node is still answering', async () => {
+    mockPosts([row('m1', 2_000)], { m1: 'First post' })
+    let answer: (body: string) => void = () => {}
+    mockQortalAction('FETCH_QDN_RESOURCE', () => new Promise((resolve) => (answer = resolve)))
+    renderThread()
+    await tick(5 * THREAD_POLL_MS)
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(1)
+    answer(`enc:${row('m1', 2_000).identifier}`)
+    await tick(0)
+    expect(screen.getByText('First post')).toBeTruthy()
+  })
+
+  it('says when a post was removed or cannot be decrypted, and does not fetch it again', async () => {
+    mockPosts([row('m2', 3_000), row('m1', 2_000)], {})
+    mockQortalAction('FETCH_QDN_RESOURCE', (request: Record<string, any>) =>
+      request.identifier.endsWith('_m1') ? btoa('D') : `enc:${request.identifier}`
+    )
+    mockQortalAction('DECRYPT_DATA', () => {
+      throw new Error('Unable to decrypt')
+    })
+    renderThread()
+    await tick(0)
+    const posts = screen.getAllByRole('article').map((node) => node.textContent)
+    expect(posts[0]).toContain('This post was removed by its author.')
+    expect(posts[1]).toContain("This post can't be decrypted.")
+    expect(screen.queryByLabelText('Decrypting post')).toBeNull()
+    await tick(10 * THREAD_POLL_MS)
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(2)
+  })
+})
+
 describe('newerRows (poll)', () => {
   const rows = [row('m5', 5), row('m4', 4), row('m3', 3)]
 
-  it('takes only the rows above the newest known post', () => {
+  it('takes only the rows not known yet', () => {
     const known = new Set([rows[1].identifier, rows[2].identifier])
-    expect(newerRows(rows, rows[1].identifier, known).map((r) => r.identifier)).toEqual([rows[0].identifier])
+    expect(newerRows(rows, known).map((r) => r.identifier)).toEqual([rows[0].identifier])
   })
 
   it('takes the whole page when the newest known post is no longer in it (the original dropped the newest row)', () => {
-    const fresh = newerRows(rows, 'qortal_qmail_thmsg_group1_t1_old', new Set())
+    const fresh = newerRows(rows, new Set(['qortal_qmail_thmsg_group1_t1_old']))
     expect(fresh.map((r) => r.identifier)).toEqual(rows.map((r) => r.identifier))
-    expect(newerRows(rows, undefined, new Set())).toHaveLength(3)
-    expect(newerRows(rows, rows[0].identifier, new Set([rows[0].identifier]))).toHaveLength(0)
+    expect(newerRows(rows, new Set())).toHaveLength(3)
+    expect(newerRows(rows, new Set(rows.map((r) => r.identifier)))).toHaveLength(0)
+  })
+
+  it('takes a post that is older than the newest known one', () => {
+    const known = new Set([rows[0].identifier, rows[2].identifier])
+    expect(newerRows(rows, known).map((r) => r.identifier)).toEqual([rows[1].identifier])
   })
 })
 

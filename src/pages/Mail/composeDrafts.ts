@@ -4,7 +4,8 @@
  * Storage key and shape are the original app's: `qmail_compose_drafts_<address>`
  * holds `{ [draftKey]: StoredComposeDraft }`, keyed `"<from>::<to>"` for a new
  * mail. Everything added here is additive: a reply draft gets its own key
- * (`…::reply:<id>`, and `…::replyall:<id>` for Reply all), a thread post `thread::<groupId>::<threadId|new>`, and
+ * (`…::reply:<id>`, and `…::replyall:<id>` for Reply all), a second draft for
+ * the same key `<key>::copy:<token>`, a thread post `thread::<groupId>::<threadId|new>`, and
  * the optional fields below. Readers that know only the old fields keep
  * working; the sanitiser keeps unknown keys out and known ones typed.
  */
@@ -46,11 +47,15 @@ export interface StoredComposeDraft {
   /** Additive: visible Cc names (each gets its own copy, like Bcc). */
   ccNames?: NameChip[];
   showCC?: boolean;
+  /** Additive: people who belong in Cc but had not been looked up yet, or could not be. */
+  ccPending?: string[];
   /** Additive, thread posts: where the post belongs. */
   groupId?: string;
   groupName?: string;
   threadId?: string | null;
   threadTitle?: string;
+  /** Additive, thread posts: the text is more than the quote Reply puts in. */
+  written?: boolean;
 }
 
 export interface ComposeDraftListItem {
@@ -75,6 +80,24 @@ export const composeDraftKey = (
   const base = `${normalize(fromName)}::${normalize(toName)}`;
   if (!replyToId) return base;
   return `${base}::${replyAll ? "replyall" : "reply"}:${replyToId}`;
+};
+
+/**
+ * The key for one more draft where `key` already holds another one, so a mail
+ * written before its recipient was picked never overwrites that draft.
+ */
+export const extraDraftKey = (key: string, token: string): string => `${key}::copy:${token}`;
+
+/** Whether `candidate` is `key` itself or one more draft for it (extraDraftKey). */
+export const isDraftKeyFor = (candidate: string | null, key: string): boolean =>
+  candidate === key || Boolean(candidate?.startsWith(`${key}::copy:`));
+
+const SCOPE_MARK = "::conversation:";
+
+/** What a new mail written in a conversation adds to its key ("conversation:…"), or "". */
+export const draftScopeOf = (key: string): string => {
+  const at = key.indexOf(SCOPE_MARK);
+  return at < 0 ? "" : key.slice(at + 2).replace(/::copy:[^:]+$/, "");
 };
 
 export const threadDraftKey = (groupId: string | number, threadId?: string | null): string =>
@@ -162,15 +185,20 @@ export function sanitizeComposeDraft(value: unknown): StoredComposeDraft | null 
   const ccNames = sanitizeNameChips(draft.ccNames);
   if (ccNames) sanitized.ccNames = ccNames;
   if (draft.showCC) sanitized.showCC = true;
+  const ccPending = Array.isArray(draft.ccPending)
+    ? draft.ccPending.filter(name => typeof name === "string" && Boolean(name.trim()))
+    : [];
+  if (ccPending.length) sanitized.ccPending = ccPending;
   if (typeof draft.groupId === "string" && draft.groupId.trim()) sanitized.groupId = draft.groupId.trim();
   if (typeof draft.groupName === "string" && draft.groupName.trim()) sanitized.groupName = draft.groupName.trim();
   if (typeof draft.threadId === "string" && draft.threadId.trim()) sanitized.threadId = draft.threadId.trim();
   if (typeof draft.threadTitle === "string") sanitized.threadTitle = draft.threadTitle;
+  if (draft.written) sanitized.written = true;
   return sanitized;
 }
 
 const THREAD_KEY_PATTERN = /^thread::(\d+)::(new|qortal_qmail_thread_group\S+)$/;
-const REPLY_KEY_PATTERN = /::reply(all)?:(.+)$/;
+const REPLY_KEY_PATTERN = /::reply(all)?:(.+?)(?:::copy:[^:]+)?$/;
 
 /**
  * The original Q-Mail rewrites every entry of the shared map with only its
@@ -188,7 +216,8 @@ export function withRoutingFromKey(key: string, draft: StoredComposeDraft): Stor
     if (restored.threadTitle === undefined && thread[2] === "new") restored.threadTitle = draft.subject;
     return restored;
   }
-  const reply = REPLY_KEY_PATTERN.exec(key);
+  // A topic's name is part of a conversation's key and can hold anything.
+  const reply = draftScopeOf(key) ? null : REPLY_KEY_PATTERN.exec(key);
   if (reply && draft.kind !== "thread") {
     let restored = draft;
     if (draft.replyTo === undefined) restored = { ...restored, replyTo: { id: reply[2], user: draft.toName } };
@@ -225,20 +254,38 @@ function notifyChanged(address: string): void {
   }
 }
 
-export function writeComposeDrafts(address: string, drafts: Record<string, StoredComposeDraft>): void {
+/** False when the browser did not store them (no room left, private mode): what was stored before is still there. */
+export function writeComposeDrafts(address: string, drafts: Record<string, StoredComposeDraft>): boolean {
+  let stored = true;
   try {
     localStorage.setItem(getComposeDraftsStorageKey(address), JSON.stringify(drafts));
   } catch {
-    // Ignore storage failures (quota, private mode).
+    stored = false;
   }
   notifyChanged(address);
+  return stored;
 }
 
-export function saveComposeDraft(address: string, key: string, draft: StoredComposeDraft): void {
-  if (!address || !key) return;
+/** Asked before a message closes that could not be stored (useConfirmationModal). */
+export const TOO_BIG_QUESTION = {
+  title: "Close without keeping this message?",
+  message:
+    "It can't be kept as a draft: there is no room for it on this device, usually because of large pictures in the text. Attach those as files instead, or send the message now.",
+  confirmLabel: "Close anyway",
+  cancelLabel: "Keep editing",
+  destructive: true,
+};
+
+/**
+ * False when it could not be stored. `movedFrom` is its key so far, given up
+ * in the same write: a large draft may not fit twice.
+ */
+export function saveComposeDraft(address: string, key: string, draft: StoredComposeDraft, movedFrom?: string | null): boolean {
+  if (!address || !key) return false;
   const drafts = readComposeDrafts(address);
+  if (movedFrom) delete drafts[movedFrom];
   drafts[key] = draft;
-  writeComposeDrafts(address, drafts);
+  return writeComposeDrafts(address, drafts);
 }
 
 /** Removes one draft. Returns true when something was deleted. */
@@ -279,6 +326,31 @@ export function draftSnippet(value: unknown, maxLength = 120): string {
     .replace(/\s+/g, " ")
     .trim();
   return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
+}
+
+/** The visible text of a body without any spacing, to compare what the editor rewrote. */
+const bareText = (html: string): string =>
+  (new DOMParser().parseFromString(html, "text/html").body.textContent || "").replace(/\s+/g, "");
+
+/** Whether a thread post's body is only the quote Reply put in, nothing added. */
+export const isOnlyQuote = (value: string, quoteHtml: string): boolean =>
+  Boolean(quoteHtml) && !/<img\b/i.test(value) && bareText(value) === bareText(quoteHtml);
+
+/**
+ * The body when Reply opens a thread that has a stored draft: the draft, then
+ * the new quote unless the draft has it already. An earlier quote that was
+ * stored without an answer makes way for the new one.
+ */
+export function threadDraftWithQuote(draft: StoredComposeDraft, quoteHtml: string): string {
+  if (!quoteHtml || bareText(draft.value).includes(bareText(quoteHtml))) return draft.value;
+  const outsideQuotes = draft.value.replace(/<blockquote[^>]*>[\s\S]*?<\/blockquote>/gi, "");
+  const isUnansweredQuote =
+    !draft.written &&
+    !draft.attachments?.length &&
+    /^\s*<blockquote[^>]*>On [^<]* wrote:<\/blockquote>/i.test(draft.value) &&
+    !/<img\b/i.test(outsideQuotes) &&
+    !bareText(outsideQuotes);
+  return isUnansweredQuote ? quoteHtml : `${draft.value}${quoteHtml}`;
 }
 
 /** Calls `listener` whenever drafts change in this tab or another one. */
@@ -326,9 +398,14 @@ const sameNameSet = (chips: { name: string }[], names: string[]): boolean => {
  * filled in by itself (the footer or forward header, the Re:/Fwd:
  * subject, Reply all's Cc names) does not count.
  */
+/** A pasted picture is something to lose, also without a word next to it. */
+const mediaIn = (html: string): number => (html.match(/<(?:img|video|iframe)\b/gi) || []).length;
+
 export function hasComposerContent(input: ComposerContentInput): boolean {
   const subjectChanged = Boolean(input.subject.trim()) && input.subject !== input.initialSubject;
-  const bodyChanged = input.value !== input.initialValue && Boolean(input.textOf(input.value).trim());
+  const bodyChanged =
+    input.value !== input.initialValue &&
+    (Boolean(input.textOf(input.value).trim()) || mediaIn(input.value) > mediaIn(input.initialValue));
   const ccChanged = input.ccNames.length > 0 && !sameNameSet(input.ccNames, input.initialCcNames);
   return Boolean(
     subjectChanged ||

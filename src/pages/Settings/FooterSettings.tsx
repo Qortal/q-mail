@@ -99,7 +99,7 @@ export function FooterSettings({ address, names }: FooterSettingsProps) {
     reload('');
   }, [reload]);
 
-  // A footer loaded from the published state (only ever into an empty one).
+  // A footer loaded from the published state (never over one changed here).
   useEffect(() => {
     const onChange = () => {
       if (writingRef.current) return;

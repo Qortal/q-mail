@@ -13,7 +13,7 @@
  * go into the Redux hash map, so the search warms the reader too.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useDispatch, useSelector } from "react-redux";
+import { shallowEqual, useDispatch, useSelector } from "react-redux";
 import { addToHashMapMail } from "../../state/features/mailSlice";
 import { RootState } from "../../state/store";
 import { fetchAndEvaluateMail } from "../../utils/fetchMail";
@@ -26,6 +26,7 @@ import {
   includesAllTerms,
   mailboxRefOf,
   mailboxTypeForRef,
+  SEARCH_TAG,
   toMessageId,
   type MailboxType,
 } from "./mailSearch";
@@ -87,8 +88,28 @@ const isDecryptedCopy = (candidate: any): boolean => {
   return Boolean(candidate?.isValid && !candidate?.unableToDecrypt);
 };
 
+const isSameRow = (a: any, b: any): boolean => {
+  if (a === b) return true;
+  // Rows of the cross-mailbox search are tagged copies, made anew each time.
+  if (!mailboxRefOf(a) || !shallowEqual(mailboxRefOf(a), mailboxRefOf(b))) return false;
+  return shallowEqual({ ...a, [SEARCH_TAG]: null }, { ...b, [SEARCH_TAG]: null });
+};
+
+/**
+ * The list itself, or the previous one while it holds the same rows. Some
+ * lists are rebuilt whenever a message is decrypted; a body search that
+ * restarted on each of its own results would never end.
+ */
+const useSameRows = (messages: any[]): any[] => {
+  const [kept, setKept] = useState(messages);
+  if (kept === messages) return kept;
+  if (kept.length === messages.length && kept.every((row, index) => isSameRow(row, messages[index]))) return kept;
+  setKept(messages);
+  return messages;
+};
+
 export const useMailboxSearch = ({
-  messages,
+  messages: givenMessages,
   query,
   mailboxType = "inbox",
   username,
@@ -98,6 +119,7 @@ export const useMailboxSearch = ({
   debounceMs = SEARCH_DEBOUNCE_MS,
 }: UseMailboxSearchArgs) => {
   const dispatch = useDispatch();
+  const messages = useSameRows(givenMessages);
   const storeHashMap = useSelector((state: RootState) => state.mail.hashMapMailMessages);
   const savedSubjects = useSelector((state: RootState) => state.mail.hashMapSavedSubjects);
   const hashMap = hashMapMailMessages || storeHashMap;
@@ -246,6 +268,8 @@ export const useMailboxSearch = ({
             decryptedPayload = result;
             break;
           }
+          // Removed by its sender: another key will not change that.
+          if (result?.deleted) break;
         } catch {
           // Try the next candidate; the row keeps its metadata text.
         }

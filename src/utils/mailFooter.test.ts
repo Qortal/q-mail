@@ -14,6 +14,7 @@ import {
   normalizeMailFooter,
   readMailFooter,
   swapFooterInBody,
+  footerLengthIn,
   writeMailFooter,
 } from './mailFooter'
 
@@ -65,6 +66,18 @@ describe('mail footer storage', () => {
     writeMailFooter(address, { default: 'Mine', byName: {}, inReplies: true })
     expect(applyPublishedFooter(address, { ...published, default: 'Other' })).toBe(false)
     expect(readMailFooter(address)).toEqual({ default: 'Mine', byName: {}, inReplies: true })
+  })
+
+  it('takes a newer published footer only while this device still has the one last in sync', () => {
+    const known = { default: 'Old', byName: { Bob: 'Bob' }, inReplies: true }
+    const published = { default: 'New', byName: {}, inReplies: true }
+    writeMailFooter(address, { ...known, byName: { Bob: 'Bobby' } })
+    expect(applyPublishedFooter(address, published, known)).toBe(false)
+    writeMailFooter(address, emptyMailFooter())
+    expect(applyPublishedFooter(address, published, known)).toBe(false)
+    writeMailFooter(address, known)
+    expect(applyPublishedFooter(address, published, known)).toBe(true)
+    expect(readMailFooter(address)).toEqual(published)
   })
 
   it('keeps a cleared footer cleared: the published one does not come back', () => {
@@ -178,5 +191,13 @@ describe('footer blocks in the body', () => {
     expect(swapFooterInBody(forward, '<p>Simon</p><p><br></p>', '<p>W</p><p><br></p>', 'forward', false)).toBe(
       '<p>FYI</p><p>W</p><p><br></p><p>---------- Forwarded message ---------</p><blockquote>Simon</blockquote>'
     )
+  })
+
+  it('counts the footer as the editor does', () => {
+    const footer = '<p>Simon &amp; co</p><p><br></p><p>W</p>'
+    // "Simon & co\n" + "\n" + "W\n"
+    expect(footerLengthIn(`<p>Hi</p>${footer}`, footer)).toBe(14)
+    expect(footerLengthIn('<p>Hi</p>', footer)).toBe(0)
+    expect(footerLengthIn('<p>Hi</p>', '')).toBe(0)
   })
 })

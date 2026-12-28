@@ -19,11 +19,17 @@
  *   to the end of the index. A finished scan is one interval and a later run
  *   costs one page;
  * - every candidate fetched + decrypted is remembered per address (capped),
- *   so nothing is fetched twice even when intervals are dropped or shift.
+ *   so nothing is fetched twice even when intervals are dropped or shift;
+ * - a candidate whose data the node did not have goes on a retry list
+ *   instead (localStorage, per address, capped), and each run tries some of
+ *   those again after the walk;
+ * - aliases found are handed over before the checkpoint that marks their mail
+ *   as checked, so closing the app during a run loses none.
  *
  * Only localStorage changes; nothing is published (data contract §16).
  */
 import { MAIL_SERVICE_TYPE } from "../../constants/mail";
+import { base64ToUint8Array, uint8ArrayToObject } from "../../utils/toBase64";
 import { parseSentRecipientFromIdentifier } from "./mailIdentifier";
 
 export const ALIAS_SCAN_PAGE_SIZE = 50;
@@ -32,6 +38,9 @@ export const ALIAS_SCAN_MAX_PAGES = 10;
 export const ALIAS_SCAN_SEARCH_TTL_MS = 15 * 60_000;
 export const ALIAS_SCAN_SEEN_LIMIT = 3000;
 export const ALIAS_SCAN_MAX_INTERVALS = 8;
+export const ALIAS_SCAN_RETRY_LIMIT = 500;
+/** Retries per run: a fetch the node can't answer may block for a while. */
+export const ALIAS_SCAN_RETRIES_PER_RUN = 25;
 
 /** A stretch of the newest-first index already walked: created times `hi` ≥ `lo`, `count` resources (−1 = unknown). */
 export interface AliasScanInterval {
@@ -64,6 +73,9 @@ export const getAliasScanCheckpointStorageKey = (address: string): string =>
 
 export const getAliasScanSeenStorageKey = (address: string): string =>
   `qmail_alias_scan_seen_${address}`;
+
+export const getAliasScanRetryStorageKey = (address: string): string =>
+  `qmail_alias_scan_retry_${address}`;
 
 const finiteNumber = (value: unknown): number => {
   const parsed = Number(value);
@@ -156,6 +168,33 @@ export const writeAliasScanSeenToStorage = (
   }
 };
 
+/** An alias mail the node had no data for yet. */
+export interface AliasScanRetry {
+  name: string;
+  identifier: string;
+}
+
+export const readAliasScanRetryFromStorage = (address: string): AliasScanRetry[] => {
+  try {
+    const raw = localStorage.getItem(getAliasScanRetryStorageKey(address));
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(item => typeof item?.name === "string" && typeof item?.identifier === "string")
+      .map(({ name, identifier }) => ({ name, identifier }));
+  } catch {
+    return [];
+  }
+};
+
+export const writeAliasScanRetryToStorage = (address: string, retry: AliasScanRetry[]): void => {
+  try {
+    localStorage.setItem(getAliasScanRetryStorageKey(address), JSON.stringify(retry));
+  } catch {
+    // Ignore storage failures.
+  }
+};
+
 /** The search params of one scan page: the original's query, 50 at a time. */
 export const aliasScanSearchParams = (offset: number, limit = ALIAS_SCAN_PAGE_SIZE): URLSearchParams =>
   new URLSearchParams({
@@ -185,7 +224,7 @@ export interface AliasScanCandidate {
   key: string;
 }
 
-/** An alias-mail candidate, or null for direct mail, mail to an owned name, threads and junk. */
+/** An alias-mail candidate, or null for direct mail, mail to or from an owned name, threads and junk. */
 export const toAliasScanCandidate = (
   resource: any,
   ownedNames: Set<string>
@@ -193,6 +232,8 @@ export const toAliasScanCandidate = (
   const identifier = typeof resource?.identifier === "string" ? resource.identifier.trim() : "";
   const name = typeof resource?.name === "string" ? resource.name.trim() : "";
   if (!identifier || !name) return null;
+  // The user's own sent mail names the recipient, not an alias of the user.
+  if (ownedNames.has(name.toLowerCase())) return null;
   const { recipientName, recipientAddress } = parseSentRecipientFromIdentifier(identifier);
   // Mail with an address segment went to a registered name, not an alias.
   if (recipientAddress) return null;
@@ -202,9 +243,33 @@ export const toAliasScanCandidate = (
 };
 
 /**
+ * FETCH_QDN_RESOURCE + DECRYPT_DATA for one candidate: the decoded body, or
+ * null when it is not encrypted to this account. Throws when the fetch fails.
+ */
+export const inspectAliasScanCandidate = async (candidate: AliasScanCandidate): Promise<any | null> => {
+  const encryptedData = await qortalRequest({
+    action: "FETCH_QDN_RESOURCE",
+    name: candidate.name,
+    service: MAIL_SERVICE_TYPE,
+    identifier: candidate.identifier,
+    encoding: "base64",
+  });
+  try {
+    const decryptRequestBody: any = {
+      action: "DECRYPT_DATA",
+      encryptedData,
+    };
+    const decryptedData = await qortalRequest(decryptRequestBody);
+    return uint8ArrayToObject(base64ToUint8Array(decryptedData));
+  } catch {
+    return null;
+  }
+};
+
+/**
  * Names a decrypted alias mail reveals: its `recipient` and `to`, else the
  * alias from the identifier; owned names never count. `body` null = the
- * fetch or decrypt failed, which reveals nothing.
+ * decrypt failed, which reveals nothing.
  */
 export const aliasNamesFromBody = (
   body: any,
@@ -241,21 +306,35 @@ export interface AliasScanProgress {
   resourcesWalked: number;
   candidatesChecked: number;
   discovered: number;
+  /** Mail of earlier runs still to be tried again in this run; 0 during the walk. */
+  retriesLeft: number;
 }
+
+/** The status line of a running scan. */
+export const aliasScanStatusText = (progress: AliasScanProgress): string =>
+  progress.retriesLeft > 0
+    ? `Trying ${progress.retriesLeft} ${
+        progress.retriesLeft === 1 ? "message that was" : "messages that were"
+      } not on your node`
+    : `Page ${progress.pagesFetched} of ${progress.maxPages}: ${progress.resourcesWalked} resources read, ${progress.candidatesChecked} alias messages checked`;
 
 export interface AliasScanPassOptions {
   checkpoint: AliasScanCheckpoint | null;
   seen: Iterable<string>;
+  /** Mail earlier runs could not fetch, oldest try first. */
+  retry?: AliasScanRetry[];
   ownedNames: Set<string>;
   /** Normalised aliases already saved; not reported again. */
   knownAliases?: Set<string>;
   search: (offset: number, limit: number) => Promise<any[]>;
-  /** FETCH_QDN_RESOURCE + DECRYPT_DATA; resolves to the decoded body, or null when either fails. */
+  /** Resolves to the decoded body, or null when it can't be decrypted; throws when the data can't be fetched. */
   inspect: (candidate: AliasScanCandidate) => Promise<any | null>;
   isCancelled?: () => boolean;
   onProgress?: (progress: AliasScanProgress) => void;
-  /** Called after each page and at the end with what is safe to store. */
-  onCheckpoint?: (checkpoint: AliasScanCheckpoint, seen: string[]) => void;
+  /** Called with newly found aliases, once each, before the checkpoint that marks their mail as checked. */
+  onDiscovered?: (aliases: string[]) => void;
+  /** Called after each page, after the walk and after each retry with what is safe to store. */
+  onCheckpoint?: (checkpoint: AliasScanCheckpoint, seen: string[], retry: AliasScanRetry[]) => void;
   pageSize?: number;
   maxPages?: number;
   now?: () => number;
@@ -264,6 +343,8 @@ export interface AliasScanPassOptions {
 export interface AliasScanPassResult extends AliasScanProgress {
   checkpoint: AliasScanCheckpoint;
   seen: string[];
+  /** Mail still to be tried again by a later run. */
+  retry: AliasScanRetry[];
   /** Newly found aliases, normalised → display. */
   discoveredAliases: Map<string, string>;
   stoppedBy: "complete" | "cap" | "cancel";
@@ -277,8 +358,18 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
   const start = options.checkpoint ?? EMPTY_ALIAS_SCAN_CHECKPOINT;
   const oldIntervals = start.intervals.map(interval => ({ ...interval }));
   const seenSet = new Set<string>(options.seen);
+  const retryMap = new Map<string, AliasScanRetry>();
+  const dueRetries: AliasScanCandidate[] = [];
+  for (const item of options.retry ?? []) {
+    const candidate = toAliasScanCandidate(item, options.ownedNames);
+    if (!candidate || seenSet.has(candidate.key) || retryMap.has(candidate.key)) continue;
+    retryMap.set(candidate.key, { name: candidate.name, identifier: candidate.identifier });
+    if (dueRetries.length < ALIAS_SCAN_RETRIES_PER_RUN) dueRetries.push(candidate);
+  }
   const knownAliases = options.knownAliases ?? new Set<string>();
   const discoveredAliases = new Map<string, string>();
+  let handedOver = 0; // how many of discoveredAliases onDiscovered has had
+  let retriesLeft = 0;
 
   let pagesFetched = 0;
   let resourcesWalked = 0;
@@ -298,6 +389,7 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
     resourcesWalked,
     candidatesChecked,
     discovered: discoveredAliases.size,
+    retriesLeft,
   });
 
   const snapshot = (finished: boolean): AliasScanCheckpoint => {
@@ -314,7 +406,36 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
   };
 
   const report = () => options.onProgress?.(progress());
-  const save = (finished = false) => options.onCheckpoint?.(snapshot(finished), Array.from(seenSet));
+  /** The newest ALIAS_SCAN_RETRY_LIMIT entries. */
+  const retryList = () => Array.from(retryMap.values()).slice(-ALIAS_SCAN_RETRY_LIMIT);
+  const save = (finished = false) => {
+    const found = Array.from(discoveredAliases.values()).slice(handedOver);
+    handedOver = discoveredAliases.size;
+    if (found.length > 0) options.onDiscovered?.(found);
+    const checkpoint = snapshot(finished);
+    const seen = Array.from(seenSet);
+    const retry = retryList();
+    options.onCheckpoint?.(checkpoint, seen, retry);
+    return { checkpoint, seen, retry };
+  };
+
+  const check = async (candidate: AliasScanCandidate): Promise<void> => {
+    // Off the list first, so another failure puts it at the end.
+    retryMap.delete(candidate.key);
+    let body: any = null;
+    try {
+      body = await options.inspect(candidate);
+    } catch {
+      retryMap.set(candidate.key, { name: candidate.name, identifier: candidate.identifier });
+      return;
+    }
+    candidatesChecked += 1;
+    seenSet.add(candidate.key);
+    aliasNamesFromBody(body, candidate.recipientHint, options.ownedNames).forEach((display, normalized) => {
+      if (knownAliases.has(normalized) || discoveredAliases.has(normalized)) return;
+      discoveredAliases.set(normalized, display);
+    });
+  };
 
   type Next = { kind: "item"; item: any } | { kind: "end" } | { kind: "cap" } | { kind: "cancel" };
   const next = async (): Promise<Next> => {
@@ -378,23 +499,12 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
     // A resource in a gap: walk it.
     if (!current) newestIdentifier = typeof resource?.identifier === "string" ? resource.identifier : "";
     const candidate = toAliasScanCandidate(resource, options.ownedNames);
-    if (candidate && !seenSet.has(candidate.key)) {
+    if (candidate && !seenSet.has(candidate.key) && !retryMap.has(candidate.key)) {
       if (options.isCancelled?.()) {
         stoppedBy = "cancel";
         break;
       }
-      let body: any = null;
-      try {
-        body = await options.inspect(candidate);
-      } catch {
-        body = null;
-      }
-      candidatesChecked += 1;
-      seenSet.add(candidate.key);
-      aliasNamesFromBody(body, candidate.recipientHint, options.ownedNames).forEach((display, normalized) => {
-        if (knownAliases.has(normalized) || discoveredAliases.has(normalized)) return;
-        discoveredAliases.set(normalized, display);
-      });
+      await check(candidate);
     }
     current = current
       ? { hi: current.hi, lo: Math.min(current.lo, time), count: current.count + 1 }
@@ -404,9 +514,24 @@ export async function runAliasScanPass(options: AliasScanPassOptions): Promise<A
     report();
   }
 
-  const checkpoint = snapshot(stoppedBy === "complete");
-  const seen = Array.from(seenSet);
-  options.onCheckpoint?.(checkpoint, seen);
+  const finished = stoppedBy === "complete";
+  // Before the retries: each may block for a while, and the app may be closed meanwhile.
+  let saved = save(finished);
+  if (stoppedBy !== "cancel") {
+    retriesLeft = dueRetries.length;
+    for (const candidate of dueRetries) {
+      if (options.isCancelled?.()) {
+        stoppedBy = "cancel";
+        break;
+      }
+      report();
+      await check(candidate);
+      retriesLeft -= 1;
+      saved = save(finished);
+    }
+    retriesLeft = 0;
+  }
+
   report();
-  return { ...progress(), checkpoint, seen, discoveredAliases, stoppedBy };
+  return { ...progress(), ...saved, discoveredAliases, stoppedBy };
 }

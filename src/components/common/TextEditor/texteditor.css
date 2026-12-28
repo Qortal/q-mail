@@ -271,3 +271,22 @@
 .qmail-editor-root .ql-editor.ql-blank.qmail-has-text::before {
   display: none;
 }
+
+/* Under a conversation: one line that grows with the text. The formatting bar
+   and the field are laid out by the composer (composeRow.tsx). */
+.qmail-toolbar.ql-toolbar.ql-snow[hidden] {
+  display: none;
+}
+
+.qmail-compact-editor {
+  display: contents;
+}
+
+.qmail-compact-editor .qmail-toolbar.ql-toolbar.ql-snow {
+  border: 0 !important;
+  padding: 0 0 6px;
+}
+
+.qmail-compact-editor .qmail-toolbar.ql-toolbar.ql-snow[hidden] {
+  display: none;
+}

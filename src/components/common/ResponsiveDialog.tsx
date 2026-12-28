@@ -68,8 +68,9 @@ export function ResponsiveDialog({
 
   return (
     <>
-    {/* Full screen on a phone: Back closes the dialog, not the pane under it. */}
-    <OverlayBackClose open={open} onClose={() => onClose?.()} enabled={isPhone && Boolean(onClose)} />
+    {/* Full screen on a phone: Back closes the dialog, not the pane under it.
+        Without onClose (while publishing) it does nothing. */}
+    <OverlayBackClose open={open} onClose={() => onClose?.()} enabled={isPhone} />
     <Dialog
       open={open}
       onClose={onClose ? () => onClose() : undefined}

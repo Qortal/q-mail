@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, renderHook } from '@testing-library/react'
-import { fetchedUrls, mockFetchRoute } from '../../test/setup'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { fetchedUrls, mockFetchRoute, mockQortalAction, qortalCalls } from '../../test/setup'
 import { resetSearchCache, searchResources } from '../../utils/qdnSearch'
-import { resetThreadDataCache, threadActivitySearchParams, threadHeaderSearchParams } from './threadData'
+import { fetchThreadPage, resetThreadDataCache, threadActivitySearchParams, threadHeaderSearchParams } from './threadData'
 import {
   countUnread,
   isThreadUnread,
@@ -78,6 +78,29 @@ describe('useThreadUnreadCounts', () => {
       await vi.advanceTimersByTimeAsync(ms)
     })
   }
+
+  it('counts threads without downloading titles, and leaves the titles to the lists', async () => {
+    resetSearchCache()
+    resetThreadDataCache()
+    const row = (token: string, created: number) => ({
+      name: 'bob',
+      identifier: `qortal_qmail_thread_group1_${token}`,
+      created,
+    })
+    mockFetchRoute(/query=qortal_qmail_thread_group1/, [row('t1', 1000), row('t2', 2000)])
+    mockFetchRoute(/query=qortal_qmail_thmsg_group1/, [])
+    mockQortalAction('FETCH_QDN_RESOURCE', { title: 'From JSON' })
+    saveThreadViewed('alice', '1', 'qortal_qmail_thread_group1_t1', 5000)
+    const groups = [{ id: '1', name: 'Devs' }]
+    const { result } = renderHook(() => useThreadUnreadCounts(groups, 'alice'))
+    await waitFor(() => expect(result.current.byGroup).toEqual({ '1': 1 }))
+    expect(qortalCalls('FETCH_QDN_RESOURCE')).toHaveLength(0)
+
+    // A list opened next shares the header search and still gets real titles.
+    const page = await fetchThreadPage(groups[0])
+    expect(page.threads.map((item) => item.threadData.title)).toEqual(['From JSON', 'From JSON'])
+    expect(fetchedUrls('/arbitrary/resources/search')).toHaveLength(2)
+  })
 
   it('reuses searches an open view made under a minute ago, and backs off while nothing changes', async () => {
     vi.useFakeTimers()

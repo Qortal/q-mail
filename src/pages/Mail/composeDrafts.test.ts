@@ -3,9 +3,12 @@ import {
   COMPOSE_DRAFTS_CHANGED_EVENT,
   composeDraftKey,
   deleteComposeDraft,
+  draftScopeOf,
   draftSnippet,
+  extraDraftKey,
   getComposeDraftsStorageKey,
   hasComposerContent,
+  isDraftKeyFor,
   listComposeDrafts,
   readComposeDrafts,
   saveComposeDraft,
@@ -54,6 +57,18 @@ describe('composeDrafts storage', () => {
     expect(composeDraftKey('Me', 'You', null, true)).toBe('me::you')
     expect(threadDraftKey(12, null)).toBe('thread::12::new')
     expect(threadDraftKey('12', 'qortal_qmail_thread_group12_tok')).toBe('thread::12::qortal_qmail_thread_group12_tok')
+  })
+
+  it('one more draft for the same key has its own, and still knows the reply it answers', () => {
+    const reply = composeDraftKey('Me', 'You', 'abc', true)
+    const extra = extraDraftKey(reply, 'x1')
+    expect(extra).toBe('me::you::replyall:abc::copy:x1')
+    expect(isDraftKeyFor(extra, reply)).toBe(true)
+    expect(isDraftKeyFor(reply, reply)).toBe(true)
+    expect(isDraftKeyFor(extra, 'me::you')).toBe(false)
+    expect(isDraftKeyFor(null, reply)).toBe(false)
+    localStorage.setItem('qmail_compose_drafts_QADDR', JSON.stringify({ [extra]: base }))
+    expect(readComposeDrafts(address)[extra]).toMatchObject({ replyTo: { id: 'abc', user: 'You' }, replyAll: true })
   })
 
   it('round-trips the additive fields and strips unknown ones', () => {
@@ -236,10 +251,57 @@ describe('hasComposerContent (what makes a draft and a Discard warning)', () => 
     expect(hasComposerContent({ ...opened, attachmentCount: 1 })).toBe(true)
   })
 
+  it('a pasted picture is content without any text, one that was there already is not', () => {
+    const picture = '<p><img src="data:image/png;base64,AAAA"></p>'
+    expect(hasComposerContent({ ...opened, value: picture, initialValue: '<p><br></p>' })).toBe(true)
+    expect(hasComposerContent({ ...opened, value: `${picture}<p><br></p>`, initialValue: picture })).toBe(false)
+  })
+
   it('an emptied body or a cleared subject is nothing to keep', () => {
     expect(hasComposerContent({ ...opened, value: '<p><br></p>' })).toBe(false)
     expect(hasComposerContent({ ...opened, subject: '  ' })).toBe(false)
     // Removing every auto Cc is not something written either.
     expect(hasComposerContent({ ...opened, ccNames: [] })).toBe(false)
+  })
+})
+
+describe('drafts written in a conversation', () => {
+  it('keep their own place next to other mail to the same name', () => {
+    expect(draftScopeOf('me::alice::conversation:["alice"]')).toBe('conversation:["alice"]')
+    expect(draftScopeOf('me::alice')).toBe('')
+    expect(draftScopeOf('me::alice::reply:msg1')).toBe('')
+  })
+
+  it('are no reply, whatever the topic is called, and keep who is still missing in Cc', () => {
+    const key = 'me::alice::conversation:["alice"]:odd ::reply:x'
+    saveComposeDraft(address, key, {
+      draftId: 'd', fromName: 'me', toName: 'alice', subject: 's', value: '<p>v</p>', aliasValue: '', showAlias: false,
+      showBCC: false, bccNames: [], updatedAt: 1, ccPending: ['bob', '', 7 as any],
+    })
+    const draft = readComposeDrafts(address)[key]
+    expect(draft.replyTo).toBeUndefined()
+    expect(draft.ccPending).toEqual(['bob'])
+    deleteComposeDraft(address, key)
+  })
+})
+
+describe('a draft that gets another key', () => {
+  it('moves in one write, so it need not fit twice', () => {
+    localStorage.clear()
+    const draft = { ...base, value: 'x'.repeat(6000) }
+    saveComposeDraft('Qme', 'me::bob', draft)
+    const real = Storage.prototype.setItem
+    const small = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (value.length > 10_000) throw new DOMException('full', 'QuotaExceededError')
+      real.call(this, key, value)
+    })
+    try {
+      expect(saveComposeDraft('Qme', 'me::carol', draft, 'me::bob')).toBe(true)
+      // One that fits nowhere leaves the old one as it was.
+      expect(saveComposeDraft('Qme', 'me::dave', { ...draft, value: 'x'.repeat(20_000) }, 'me::carol')).toBe(false)
+    } finally {
+      small.mockRestore()
+    }
+    expect(Object.keys(readComposeDrafts('Qme'))).toEqual(['me::carol'])
   })
 })

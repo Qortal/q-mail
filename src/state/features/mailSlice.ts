@@ -1,4 +1,4 @@
-import { createSlice } from '@reduxjs/toolkit'
+import { createSlice, original } from '@reduxjs/toolkit'
 import { RootState } from '../store'
 import {
   withMessagesRead,
@@ -9,6 +9,7 @@ import {
 import {
   withArchived,
   withPublishedArchived,
+  withUnarchiveRecorded,
   withUnarchived,
   type ArchivedMap,
 } from '../../utils/archiveState'
@@ -41,6 +42,8 @@ interface GlobalState {
   /** Locally archived received mail (src/utils/archiveState.ts), loaded per account address. */
   archived: ArchivedMap
   archivedAddress: string
+  /** Mail this device moved back to the inbox, so an older published entry does not archive it again. */
+  unarchived: ArchivedMap
 }
 const initialState: GlobalState = {
   posts: [],
@@ -60,7 +63,8 @@ const initialState: GlobalState = {
   readState: {},
   readStateAddress: '',
   archived: {},
-  archivedAddress: ''
+  archivedAddress: '',
+  unarchived: {}
 }
 
 export interface BlogPost {
@@ -188,10 +192,13 @@ export const mailSlice = createSlice({
     },
     setArchivedState: (
       state,
-      action: { payload: { address: string; entries: ArchivedMap } }
+      action: {
+        payload: { address: string; entries: ArchivedMap; unarchived?: ArchivedMap }
+      }
     ) => {
       state.archivedAddress = action.payload.address || ''
       state.archived = action.payload.entries || {}
+      state.unarchived = action.payload.unarchived || {}
     },
     archiveIds: (state, action: { payload: { ids: string[]; at?: number } }) => {
       state.archived = withArchived(
@@ -199,12 +206,23 @@ export const mailSlice = createSlice({
         action.payload.ids,
         action.payload.at
       )
+      state.unarchived = withUnarchived(state.unarchived, action.payload.ids)
     },
-    unarchiveIds: (state, action: { payload: { ids: string[] } }) => {
+    unarchiveIds: (state, action: { payload: { ids: string[]; at?: number } }) => {
+      state.unarchived = withUnarchiveRecorded(
+        state.unarchived,
+        state.archived,
+        action.payload.ids,
+        action.payload.at
+      )
       state.archived = withUnarchived(state.archived, action.payload.ids)
     },
     applyPublishedArchived: (state, action: { payload: ArchivedMap }) => {
-      state.archived = withPublishedArchived(state.archived, action.payload)
+      state.archived = withPublishedArchived(
+        state.archived,
+        action.payload,
+        state.unarchived
+      )
     },
     updateInHashMap: (state, action) => {
       const { id } = action.payload
@@ -222,14 +240,23 @@ export const mailSlice = createSlice({
       })
     },
     upsertMessages: (state, action) => {
+      // The whole index arrives at once: a scan of the draft per message froze
+      // the page for seconds with thousands of mails.
+      const messages = [...original(state)!.mailMessages]
+      const indexById = new Map<string, number>()
+      messages.forEach((message, index) => {
+        if (!indexById.has(message.id)) indexById.set(message.id, index)
+      })
       action.payload.forEach((message: any) => {
-        const index = state.mailMessages.findIndex((p) => p.id === message.id)
-        if (index !== -1) {
-          state.mailMessages[index] = message
+        const index = indexById.get(message.id)
+        if (index !== undefined) {
+          messages[index] = message
         } else {
-          state.mailMessages.push(message)
+          indexById.set(message.id, messages.length)
+          messages.push(message)
         }
       })
+      state.mailMessages = messages
     },
     upsertFilteredPosts: (state, action) => {
       action.payload.forEach((post: BlogPost) => {

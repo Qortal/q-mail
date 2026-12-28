@@ -29,9 +29,7 @@ import { GroupedMailboxList } from "./GroupedMailboxList";
 import { MailboxSearchBar } from "./MailboxSearchBar";
 import { useMailboxSearch } from "./useMailboxSearch";
 import {
-  base64ToUint8Array,
   objectToBase64,
-  uint8ArrayToObject,
 } from "../../utils/toBase64";
 import { readAutoApplyQdnState } from "../../utils/qdnStatePreference";
 import { formatFullTimestamp } from "../../utils/time";
@@ -78,13 +76,18 @@ import {
   mergePublishedStateEntries,
   mergeRemoteStateIntoPublishBase,
   type ParsedPublishedState,
+  type PublishBaseInput,
+  type QMailPublishedSettings,
   type QMailPublishedStateEntry,
+  noteReplyLinkChange,
+  type RemovedAliases,
 } from "../../utils/mailStateDocument";
 import {
   PublishedStateReadError,
   decodePublishedStateDocument,
   fetchPublishedStateDocument,
   publishedStateLoadFailureMessage,
+  publishedStateVersion,
   readPublishedMailStateFromQdn,
   replacePublishedStateMessage,
 } from "../../utils/publishedMailStateRemote";
@@ -100,6 +103,7 @@ import {
   hasAliasFormInboxMail,
   mapWithConcurrency,
   ownedNamesWithAddressMail,
+  ownedNamesWithRecentMail,
   ownedNamesWithSentMail,
   mergeNewRows,
   withoutDeletedRows,
@@ -109,10 +113,12 @@ import {
   type PublishedAppearance,
 } from "../../app-shell/AppShellContext";
 import { useHubTheme } from "../../hub-theme";
-import { countUnreadMessages, getMailMessageId, hasThreadHistory } from "../../utils/readState";
-import type { StoredComposeDraft } from "./composeDrafts";
+import { countUnreadMessages, getMailMessageId, hasThreadHistory, readIdsFromState } from "../../utils/readState";
+import { draftScopeOf, type StoredComposeDraft } from "./composeDrafts";
 import { invalidateThreadSearches } from "./threadData";
 import { useThreadUnreadCounts } from "./threadUnread";
+import { useConversationView } from "../../utils/conversationViewPreference";
+import type { LeaveComposer, OpenConversation } from "./conversations";
 import { useShowGroupThreads } from "../../utils/threadsPreference";
 import { setInboxNameHidden, useInboxNamesPreference, visibleInboxNames } from "../../utils/inboxNamesPreference";
 import { useGroupAvatarUrls } from "./useGroupAvatarUrls";
@@ -139,24 +145,30 @@ import {
   type MailSearchScope,
   type MailboxRef,
 } from "./mailSearch";
-import { getSentRecipientDisplayLabel } from "./mailIdentifier";
+import { getSentRecipientDisplayLabel, isSameMail } from "./mailIdentifier";
 import { lazyNamed, preloadOnIdle } from "../../components/common/lazyNamed";
 import { ListSkeleton } from "../../layout/states";
 import { ReaderErrorBoundary } from "./ReaderErrorBoundary";
-import { TOUR_STATUS_DISMISSED, TOUR_STATUS_STORAGE_KEY } from "./MailTour";
+import { TOUR_STATUS_DISMISSED, TOUR_STATUS_STORAGE_KEY } from "./tourStatus";
 import { useKeyboardShortcuts, type ShortcutAction } from "../../hooks/useKeyboardShortcuts";
-import { usePhoneBackClose } from "../../layout/usePhoneBackClose";
+import { subPaneOf, usePhoneBackClose } from "../../layout/usePhoneBackClose";
+import { useComposerCloseGuard } from "./useComposerCloseGuard";
 import { errorMessage, isHubDecline } from "../../utils/hubErrors";
 import {
   ALIAS_SCAN_MAX_PAGES,
   ALIAS_SCAN_SEARCH_TTL_MS,
   aliasScanSearchParams,
+  aliasScanStatusText,
+  inspectAliasScanCandidate,
   readAliasScanCheckpointFromStorage,
+  readAliasScanRetryFromStorage,
   readAliasScanSeenFromStorage,
   runAliasScanPass,
   writeAliasScanCheckpointToStorage,
+  writeAliasScanRetryToStorage,
   writeAliasScanSeenToStorage,
   type AliasScanCheckpoint,
+  type AliasScanRetry,
 } from "./aliasScan";
 import {
   decisionOf,
@@ -184,6 +196,16 @@ const ThreadsMailbox = lazyNamed(() => import("./ThreadsMailbox"), "ThreadsMailb
 const Thread = lazyNamed(() => import("./Thread"), "Thread");
 const DraftsMailbox = lazyNamed(() => import("./DraftsMailbox"), "DraftsMailbox");
 const MailTour = lazyNamed(() => import("./MailTour"), "MailTour");
+// The conversation view (beta): fetched only once somebody turns it on.
+const loadConversations = () => import("./conversations");
+const ConversationList = lazyNamed(loadConversations, "ConversationList");
+const ConversationFeed = lazyNamed(loadConversations, "ConversationFeed");
+const ConversationSync = lazyNamed(loadConversations, "ConversationSync");
+const recordSentInConversations = (request: any) => {
+  void loadConversations()
+    .then(conversations => conversations.recordSentMail(request))
+    .catch(() => undefined);
+};
 const ShortcutsHelpDialog = lazyNamed(
   () => import("../../components/common/ShortcutsHelpDialog"),
   "ShortcutsHelpDialog"
@@ -527,6 +549,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const { user } = useSelector((state: RootState) => state.auth);
   // Settings → Mail → Show group threads: off, nothing about threads is shown or fetched.
   const showGroupThreads = useShowGroupThreads(user?.address);
+  // Settings → Mail → Conversation view (beta): off, none of its code loads.
+  const conversationViewOn = useConversationView(user?.address);
   const { registerMailSync, state: appShellState } = useAppShell();
   const { uiTheme } = useHubTheme();
   const textSize = appShellState.settings.textSize;
@@ -565,8 +589,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     maxPages: ALIAS_SCAN_MAX_PAGES,
     complete: false,
     stoppedAtCap: false,
+    notOnNode: 0,
   });
   const [ownedInboxNames, setOwnedInboxNames] = useState<string[]>([]);
+  /** Raised by the poll to load the names whose first load failed. */
+  const [inboxNamesRetry, setInboxNamesRetry] = useState(0);
   const [ownedSentNames, setOwnedSentNames] = useState<string[]>([]);
   const [run, setRun] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
@@ -608,6 +635,12 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const [isThreadsSectionExpanded, setIsThreadsSectionExpanded] =
     useState(false);
   const [composePrefill, setComposePrefill] = useState<any>(null);
+  const {
+    closeGuardRef: composerCloseGuardRef,
+    backKey: composerBackKey,
+    closeComposer,
+    closeComposerOnBack,
+  } = useComposerCloseGuard();
   const [composeReturnView, setComposeReturnView] =
     useState<ComposeReturnView>("inbox");
   const [composeReturnGroupId, setComposeReturnGroupId] = useState<
@@ -636,9 +669,17 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const hasPromptedForPublishedMailStateRef = useRef<string | null>(null);
   // Per name, this session: what the user decided about its published state.
   const publishedStateDecisionsRef = useRef(new Map<string, PublishedStateDecision>());
-  // True once this session has read the published state document (or
-  // published one): a publish before that must fetch and merge it first.
-  const hasReadPublishedStateRef = useRef(false);
+  // When the state document this session last read or published was published
+  // (0: there was none; null: not read yet, or not known). A publish fetches
+  // and merges any newer document first.
+  const publishedStateVersionRef = useRef<number | null>(null);
+  // The settings in that document, to tell what was changed on this device.
+  const publishedSettingsRef = useRef<QMailPublishedSettings | null>(null);
+  // Per address, this session: the aliases and reply links removed here. Another
+  // device's older copy must not bring them back once the removal is published.
+  const removedAliasesRef = useRef(new Map<string, RemovedAliases>());
+  // The name and address those belong to: a publish or load can outlast them.
+  const mailStateOwnerRef = useRef("");
   // Why the published state did not load on sign-in (null: it loaded, the
   // user said "Not now", or there was none). Shown in a banner, not hidden.
   const [stateLoadFailure, setStateLoadFailure] = useState<
@@ -695,6 +736,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   );
   const readState = useSelector((state: RootState) => state.mail.readState);
   const archived = useSelector((state: RootState) => state.mail.archived);
+  const unarchived = useSelector((state: RootState) => state.mail.unarchived);
   // Appearance from the last loaded or published document (never auto-applied).
   const [publishedAppearance, setPublishedAppearance] =
     useState<PublishedAppearance | null>(null);
@@ -752,6 +794,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const hasAuthenticatedIdentity = Boolean(user?.name && user?.address);
   const watchedAliasOwnerAddress =
     typeof user?.address === "string" ? user.address.trim() : "";
+  /** The address `watchedAliases` belongs to, for a scan that outlives a sign-in. */
+  const watchedAliasOwnerAddressRef = useRef("");
   const normalizedUserName = (user?.name || "").toLowerCase();
   const normalizedSelectedAlias = (selectedAlias || "").toLowerCase();
   const watchedAliasSet = useMemo(() => {
@@ -1140,14 +1184,40 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       const namesToPoll = combinedAliasInboxNames.filter(name => {
         return Boolean(combinedAliasInboxMessagesRef.current[name]);
       });
-      const [primaryNewCount, ...secondaryResults] = await Promise.all([
+      // Names without mail so far: their first mail adds them to the inbox.
+      const listedNames = new Set(
+        [user.name, ...ownedInboxNames].map(name => name.toLowerCase())
+      );
+      const namesWithoutMail = ownedNameCandidates.filter(
+        name => !listedNames.has(name.toLowerCase())
+      );
+      // A name whose index failed to load is tried again.
+      if (
+        fetchedInboxNamesRef.current.address === address &&
+        combinedAliasInboxNames.some(name => !fetchedInboxNamesRef.current.names.has(name))
+      ) {
+        setInboxNamesRetry(count => count + 1);
+      }
+      const [primaryNewCount, namesWithFirstMail, ...secondaryResults] = await Promise.all([
         checkNewMessages(user.name, address),
+        ownedNamesWithRecentMail(namesWithoutMail, address),
         ...namesToPoll.map(async name => {
-          const rows = await fetchRecentInboxMessagesForOwnedName(name, address);
+          const rows = await fetchRecentInboxMessagesForOwnedName(
+            name,
+            address,
+            combinedAliasInboxMessagesRef.current[name]
+          );
           return { name, rows };
         }),
       ]);
       let foundNew = Boolean(primaryNewCount);
+      if (namesWithFirstMail.length && fetchedInboxNamesRef.current.address === address) {
+        foundNew = true;
+        setOwnedInboxNames(current => {
+          const added = namesWithFirstMail.filter(name => !current.includes(name));
+          return added.length ? sortOwnedNamesForDisplay([...current, ...added], user.name) : current;
+        });
+      }
       if (secondaryResults.length) {
         const previous = combinedAliasInboxMessagesRef.current;
         secondaryResults.forEach(({ name, rows }) => {
@@ -1301,8 +1371,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   // Open a stored draft from the Drafts mailbox: a mail draft goes to the
   // composer (as a reply when the replied-to message is still in memory); a
   // thread-post draft opens its thread, where NewThread restores it.
+  const draftOpenRef = useRef(0);
+  const activeMailboxItemRef = useRef(activeMailboxItem);
+  activeMailboxItemRef.current = activeMailboxItem;
   const handleOpenDraft = useCallback(
-    (draftKey: string, draft: StoredComposeDraft) => {
+    async (draftKey: string, draft: StoredComposeDraft) => {
       setIsOpen(false);
       setMessage(null);
 
@@ -1347,9 +1420,25 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         return;
       }
 
-      const repliedTo: any = draft.replyTo?.id
+      const opened: any = draft.replyTo?.id
         ? hashMapMailMessages[draft.replyTo.id]
         : null;
+      let answered: any = null;
+      draftOpenRef.current += 1;
+      if (conversationViewOn && draft.replyTo && !opened) {
+        // Answered in a conversation: that message was never opened by itself.
+        const request = draftOpenRef.current;
+        const reference = { name: draft.replyTo.user, identifier: draft.replyTo.id, service: MAIL_SERVICE_TYPE };
+        const found = await Promise.race([
+          import("./earlierMessages")
+            .then(({ loadEarlierMessage }) => loadEarlierMessage(reference, { ownNames: ownedNameCandidates, retries: 0, waitForDownload: false }))
+            .catch(() => null),
+          new Promise<null>(resolve => window.setTimeout(() => resolve(null), 5000)),
+        ]);
+        if (request !== draftOpenRef.current || activeMailboxItemRef.current !== "drafts") return;
+        answered = found?.status === "loaded" ? found.message : null;
+      }
+      const repliedTo: any = opened || answered;
       const replyMessage =
         repliedTo && repliedTo.isValid && !repliedTo.unableToDecrypt
           ? repliedTo
@@ -1363,6 +1452,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         toValue: draft.toName,
         toType: "name",
         draftKey,
+        draftScope: draftScopeOf(draftKey),
       });
       setComposeReturnView("inbox");
       setComposeReturnGroupId(null);
@@ -1372,7 +1462,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       setComposeMode("standard");
       setActiveMailboxItem("compose");
     },
-    [dispatch, groupOptionsById, hashMapMailMessages]
+    [conversationViewOn, dispatch, groupOptionsById, hashMapMailMessages, ownedNameCandidates]
   );
 
   const firstMount = useRef(false);
@@ -1428,6 +1518,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   }, []);
 
   useEffect(() => {
+    watchedAliasOwnerAddressRef.current = watchedAliasOwnerAddress;
     if (!watchedAliasOwnerAddress) {
       setWatchedAliases([]);
       setAliasReplyLinks({});
@@ -1467,6 +1558,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       ...previous,
       complete: Boolean(checkpoint?.complete),
       stoppedAtCap: false,
+      notOnNode: readAliasScanRetryFromStorage(watchedAliasOwnerAddress).length,
     }));
     setIsAliasScanCancelRequested(false);
     aliasScanCancelRequestedRef.current = false;
@@ -1723,7 +1815,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const groupAvatarUrlById = useGroupAvatarUrls(groupAvatarIds, hasAuthenticatedIdentity);
 
   // Per-name inbox indexes are fetched once per session and address (Bugs #9);
-  // the poll keeps them fresh. Names whose fetch failed are retried next visit.
+  // the poll keeps them fresh and retries names whose fetch failed.
   const fetchedInboxNamesRef = useRef<{ address: string; names: Set<string> }>({
     address: "",
     names: new Set(),
@@ -1802,6 +1894,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   }, [
     combinedAliasInboxNames,
     hasAuthenticatedIdentity,
+    inboxNamesRetry,
     isArchivedViewActive,
     isInboxViewActive,
     normalizedUserName,
@@ -1821,6 +1914,15 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     return () => handle.cancel();
   }, []);
 
+  const removedAliasesOf = useCallback((address: string): RemovedAliases => {
+    let removed = removedAliasesRef.current.get(address);
+    if (!removed) {
+      removed = { aliases: new Set(), links: new Map() };
+      removedAliasesRef.current.set(address, removed);
+    }
+    return removed;
+  }, []);
+
   const addWatchedAliasByName = useCallback(
     (aliasName: string) => {
       const nextAlias = aliasName.trim();
@@ -1832,15 +1934,24 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       if (watchedAliasSet.has(normalizedAlias)) {
         return false;
       }
+      removedAliasesOf(watchedAliasOwnerAddress).aliases.delete(normalizedAlias);
       setWatchedAliases(previous => [...previous, nextAlias]);
       return true;
     },
-    [normalizedUserName, watchedAliasSet]
+    [
+      normalizedUserName,
+      removedAliasesOf,
+      watchedAliasOwnerAddress,
+      watchedAliasSet,
+    ]
   );
 
   const removeWatchedAlias = useCallback((aliasName: string) => {
     const normalizedAlias = aliasName.trim().toLowerCase();
     if (!normalizedAlias) return;
+    const removed = removedAliasesOf(watchedAliasOwnerAddress);
+    removed.aliases.add(normalizedAlias);
+    noteReplyLinkChange(removed, normalizedAlias, aliasReplyLinks[normalizedAlias]);
     setWatchedAliases(previous => {
       return previous.filter(
         name => name.trim().toLowerCase() !== normalizedAlias
@@ -1854,7 +1965,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       delete nextLinks[normalizedAlias];
       return nextLinks;
     });
-  }, []);
+  }, [aliasReplyLinks, removedAliasesOf, watchedAliasOwnerAddress]);
 
   const setLinkedReplyAlias = useCallback(
     (aliasName: string, replyAlias: string) => {
@@ -1864,18 +1975,29 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       if (normalizedAliasName === normalizedReplyAlias.toLowerCase()) {
         return false;
       }
+      noteReplyLinkChange(
+        removedAliasesOf(watchedAliasOwnerAddress),
+        normalizedAliasName,
+        aliasReplyLinks[normalizedAliasName],
+        normalizedReplyAlias
+      );
       setAliasReplyLinks(previous => ({
         ...previous,
         [normalizedAliasName]: normalizedReplyAlias,
       }));
       return true;
     },
-    []
+    [aliasReplyLinks, removedAliasesOf, watchedAliasOwnerAddress]
   );
 
   const clearLinkedReplyAlias = useCallback((aliasName: string) => {
     const normalizedAliasName = aliasName.trim().toLowerCase();
     if (!normalizedAliasName) return;
+    noteReplyLinkChange(
+      removedAliasesOf(watchedAliasOwnerAddress),
+      normalizedAliasName,
+      aliasReplyLinks[normalizedAliasName]
+    );
     setAliasReplyLinks(previous => {
       if (
         !Object.prototype.hasOwnProperty.call(previous, normalizedAliasName)
@@ -1886,18 +2008,48 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       delete nextLinks[normalizedAliasName];
       return nextLinks;
     });
-  }, []);
+  }, [aliasReplyLinks, removedAliasesOf, watchedAliasOwnerAddress]);
 
   const persistAliasScanCheckpoint = useCallback(
-    (ownerAddress: string, checkpoint: AliasScanCheckpoint, seen: string[]) => {
+    (ownerAddress: string, checkpoint: AliasScanCheckpoint, seen: string[], retry: AliasScanRetry[]) => {
       if (!ownerAddress) return;
       writeAliasScanCheckpointToStorage(ownerAddress, checkpoint);
       writeAliasScanSeenToStorage(ownerAddress, seen);
+      writeAliasScanRetryToStorage(ownerAddress, retry);
       if (ownerAddress === watchedAliasOwnerAddress) {
         setAliasScanCheckpointTimestamp(checkpoint.lastProcessedTimestamp);
       }
     },
     [watchedAliasOwnerAddress]
+  );
+
+  /**
+   * Adds aliases a scan found to the watched aliases of the address it ran
+   * for. Storage first, because the scan marks their mail as checked right
+   * after; the list on screen only while that address is still signed in.
+   */
+  const saveDiscoveredAliases = useCallback(
+    (ownerAddress: string, aliases: string[]) => {
+      // Removed earlier this session, found again now: it counts as added.
+      const removed = removedAliasesOf(ownerAddress);
+      aliases.forEach(alias => removed.aliases.delete(alias.trim().toLowerCase()));
+      const addTo = (current: string[]) => {
+        const merged = mergeWatchedAliases(current, aliases);
+        return merged === current
+          ? current
+          : [...merged].sort((a, b) =>
+              a.localeCompare(b, undefined, { sensitivity: "base" })
+            );
+      };
+      writeWatchedAliasesToStorage(
+        ownerAddress,
+        addTo(readWatchedAliasesFromStorage(ownerAddress))
+      );
+      if (ownerAddress === watchedAliasOwnerAddressRef.current) {
+        setWatchedAliases(addTo);
+      }
+    },
+    [removedAliasesOf]
   );
 
   const cancelAliasScan = useCallback(() => {
@@ -1969,6 +2121,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       const result = await runAliasScanPass({
         checkpoint,
         seen: readAliasScanSeenFromStorage(ownerAddress),
+        retry: readAliasScanRetryFromStorage(ownerAddress),
         ownedNames: ownedNameSet,
         knownAliases,
         maxPages: ALIAS_SCAN_MAX_PAGES,
@@ -1976,21 +2129,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           searchResources(aliasScanSearchParams(offset, limit), {
             ttlMs: ALIAS_SCAN_SEARCH_TTL_MS,
           }),
-        inspect: async candidate => {
-          const encryptedData = await qortalRequest({
-            action: "FETCH_QDN_RESOURCE",
-            name: candidate.name,
-            service: MAIL_SERVICE_TYPE,
-            identifier: candidate.identifier,
-            encoding: "base64",
-          });
-          const decryptRequestBody: any = {
-            action: "DECRYPT_DATA",
-            encryptedData,
-          };
-          const decryptedData = await qortalRequest(decryptRequestBody);
-          return uint8ArrayToObject(base64ToUint8Array(decryptedData));
-        },
+        inspect: inspectAliasScanCandidate,
         isCancelled: () => aliasScanCancelRequestedRef.current,
         onProgress: progress => {
           setAliasScanScannedCount(progress.pagesFetched);
@@ -2000,38 +2139,24 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             resourcesWalked: progress.resourcesWalked,
             candidatesChecked: progress.candidatesChecked,
           }));
-          setAliasScanStatusMessage(
-            `Page ${progress.pagesFetched} of ${progress.maxPages}: ${progress.resourcesWalked} resources read, ${progress.candidatesChecked} alias messages checked`
-          );
+          setAliasScanStatusMessage(aliasScanStatusText(progress));
         },
-        onCheckpoint: (nextCheckpoint, seen) =>
-          persistAliasScanCheckpoint(ownerAddress, nextCheckpoint, seen),
+        onDiscovered: aliases => saveDiscoveredAliases(ownerAddress, aliases),
+        onCheckpoint: (nextCheckpoint, seen, retry) =>
+          persistAliasScanCheckpoint(ownerAddress, nextCheckpoint, seen, retry),
       });
 
       setAliasScanPaging(previous => ({
         ...previous,
         complete: result.checkpoint.complete,
         stoppedAtCap: result.stoppedBy === "cap",
+        notOnNode: result.retry.length,
       }));
 
-      const newlyDiscoveredAliases = Array.from(result.discoveredAliases.values());
-      if (newlyDiscoveredAliases.length > 0) {
-        setWatchedAliases(previous => {
-          const deduped = new Map<string, string>();
-          [...previous, ...newlyDiscoveredAliases].forEach(aliasName => {
-            const normalizedAlias = aliasName.trim().toLowerCase();
-            if (!normalizedAlias || deduped.has(normalizedAlias)) return;
-            deduped.set(normalizedAlias, aliasName.trim());
-          });
-          return Array.from(deduped.values()).sort((a, b) => {
-            return a.localeCompare(b, undefined, { sensitivity: "base" });
-          });
-        });
-      }
-
+      const discoveredCount = result.discoveredAliases.size;
       const found =
-        newlyDiscoveredAliases.length > 0
-          ? `found ${newlyDiscoveredAliases.length} new ${newlyDiscoveredAliases.length === 1 ? "alias" : "aliases"}`
+        discoveredCount > 0
+          ? `found ${discoveredCount} new ${discoveredCount === 1 ? "alias" : "aliases"}`
           : "no new aliases";
       const completionMessage =
         result.stoppedBy === "cancel"
@@ -2070,6 +2195,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     isAliasScanRunning,
     ownedNameCandidates,
     persistAliasScanCheckpoint,
+    saveDiscoveredAliases,
     watchedAliases,
     watchedAliasOwnerAddress,
   ]);
@@ -2110,6 +2236,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       messages.forEach(collectFromMessage);
     });
     Object.values(hashMapMailMessages).forEach(collectFromMessage);
+    // Read marks of mail in none of those lists, such as a watched alias's.
+    readIdsFromState(readState).forEach(identifier => {
+      collectedState[identifier] = mergePublishedStateEntries(
+        collectedState[identifier],
+        { read: true }
+      );
+    });
 
     return collectedState;
   }, [combinedAliasInboxMessages, hashMapMailMessages, mailMessages, readState]);
@@ -2191,47 +2324,59 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
 
   const publishMailStateToQdn = useCallback(async () => {
     if (!user?.name || !user?.address) return;
+    const ownerKey = `${user.name}:${user.address}`;
+    const isCurrentOwner = () => mailStateOwnerRef.current === ownerKey;
+    const knownSettings = publishedSettingsRef.current;
     try {
       setIsPublishingMailState(true);
-      let base = {
+      let base: PublishBaseInput = {
         publishedEntries: publishedMailStateById,
         archived,
+        unarchived,
         watchedAliases,
         aliasReplyLinks,
+        knownSettings,
+        removedAliases: removedAliasesOf(watchedAliasOwnerAddress),
       };
-      if (!hasReadPublishedStateRef.current) {
-        // Never loaded this session (declined, or still waiting on peers):
-        // merge what other devices published instead of replacing it.
-        let remote: ParsedPublishedState | null = null;
-        try {
-          remote = await readPublishedMailStateFromQdn(user.name);
-        } catch (error) {
-          // Publishing now would replace the published state, losing what
-          // only other devices saved in it: say why, and let the user decide.
-          setStateReadFailure(
-            error instanceof PublishedStateReadError ? error.stage : "fetch"
+      // Not loaded this session (declined, or still waiting on peers), or
+      // another device published since: merge that instead of replacing it.
+      let remote: ParsedPublishedState | null = null;
+      try {
+        remote = await readPublishedMailStateFromQdn(user.name, {
+          knownVersion: publishedStateVersionRef.current,
+        });
+      } catch (error) {
+        // Publishing now would replace the published state, losing what
+        // only other devices saved in it: say why, and let the user decide.
+        setStateReadFailure(
+          error instanceof PublishedStateReadError ? error.stage : "fetch"
+        );
+        const replace = await confirmReplacePublishedState();
+        if (!replace) return;
+      }
+      base = mergeRemoteStateIntoPublishBase(base, remote);
+      // A footer changed here stays; the result is published below.
+      applyPublishedFooter(
+        user.address,
+        remote?.settings?.footer,
+        knownSettings?.footer
+      );
+      if (remote && isCurrentOwner()) {
+        if (Object.keys(remote.archived).length) {
+          dispatch(applyPublishedArchived(remote.archived));
+        }
+        // Changes made while the document was being read win too.
+        if (base.watchedAliases !== watchedAliases) {
+          setWatchedAliases(current =>
+            mergeWatchedAliases(current, base.watchedAliases, watchedAliases)
           );
-          const replace = await confirmReplacePublishedState();
-          if (!replace) return;
         }
-        base = mergeRemoteStateIntoPublishBase(base, remote);
-        if (remote) {
-          // A footer only fills an empty one here, then is published below.
-          applyPublishedFooter(user.address, remote.settings?.footer);
-          if (Object.keys(remote.archived).length) {
-            dispatch(applyPublishedArchived(remote.archived));
-          }
-          if (base.watchedAliases !== watchedAliases) {
-            setWatchedAliases(current =>
-              mergeWatchedAliases(current, base.watchedAliases)
-            );
-          }
-          if (base.aliasReplyLinks !== aliasReplyLinks) {
-            setAliasReplyLinks(current =>
-              mergeAliasReplyLinks(current, base.aliasReplyLinks)
-            );
-          }
+        if (base.aliasReplyLinks !== aliasReplyLinks) {
+          setAliasReplyLinks(current =>
+            mergeAliasReplyLinks(current, base.aliasReplyLinks, aliasReplyLinks)
+          );
         }
+        if (remote.settings) publishedSettingsRef.current = remote.settings;
       }
       const { document: payload, mergedEntries: mergedStateEntries } =
         buildPublishedMailStateDocument({
@@ -2267,7 +2412,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       //   publicKeys: userPublicKey ? [userPublicKey] : [],
       // });
 
-      await qortalRequest({
+      const published = await qortalRequest({
         action: "PUBLISH_QDN_RESOURCE",
         name: user.name,
         service: MAIL_STATE_DOCUMENT_SERVICE,
@@ -2285,7 +2430,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           alertType: "success",
         })
       );
-      hasReadPublishedStateRef.current = true;
+      // The name changed meanwhile: what follows belongs to the new one.
+      if (!isCurrentOwner()) return;
+      // The transaction's time is the document's `updated` in a search.
+      publishedStateVersionRef.current = publishedStateVersion({
+        created: published?.timestamp,
+      });
+      publishedSettingsRef.current = payload.settings ?? null;
       // The published state now includes this device's: nothing left to load.
       setStateLoadFailure(null);
       setPublishedMailStateById(mergedStateEntries);
@@ -2312,10 +2463,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     localMailStateById,
     ownedNameCandidates,
     publishedMailStateById,
+    removedAliasesOf,
     textSize,
     uiTheme,
+    unarchived,
     user?.address,
     user?.name,
+    watchedAliasOwnerAddress,
     watchedAliases,
   ]);
 
@@ -2371,10 +2525,15 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       // Search first (limit 1), fetch only when found: an account with no
       // state document no longer gets a 404 on every load.
       const ownerName = user.name;
+      let loadedVersion: number | null = null;
       const loaded = await loadPublishedStateDocument(
         {
           autoApply: shouldAutoApplyQdnState,
-          search: params => searchResources(params),
+          search: async params => {
+            const rows = await searchResources(params);
+            loadedVersion = publishedStateVersion(rows[0]);
+            return rows;
+          },
           // Starts the download and waits for peers, as a publish does: a
           // copy only a few peers hold can take longer than one fetch.
           fetchDocument: () => fetchPublishedStateDocument(ownerName),
@@ -2390,7 +2549,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       publishedStateDecisionsRef.current.set(decisionKey, decisionOf(loaded));
       if (loaded.status === "none") {
         // Nothing published yet: a publish has nothing to merge.
-        hasReadPublishedStateRef.current = true;
+        publishedStateVersionRef.current = 0;
         return;
       }
       if (loaded.status !== "loaded") return;
@@ -2400,8 +2559,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
 
       const parsed = await decodePublishedStateDocument(encodedResource);
       if (!isCurrentRun()) return;
-      hasReadPublishedStateRef.current = true;
+      publishedStateVersionRef.current = loadedVersion;
       if (!parsed) return;
+      publishedSettingsRef.current = parsed.settings;
       const loadedArchived = parsed.archived;
       if (Object.keys(loadedArchived).length) {
         setPublishedArchivedById(loadedArchived);
@@ -2411,16 +2571,27 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       // appearance is only remembered for Settings → Sync → Restore.
       const loadedSettings = parsed.settings;
       if (loadedSettings) {
+        const removed = removedAliasesOf(watchedAliasOwnerAddress);
         // The footer fills an empty one only; a local footer is never replaced.
         applyPublishedFooter(user?.address, loadedSettings.footer);
         if (loadedSettings.watchedAliases.length) {
           setWatchedAliases(current =>
-            mergeWatchedAliases(current, loadedSettings.watchedAliases)
+            mergeWatchedAliases(
+              current,
+              loadedSettings.watchedAliases,
+              [],
+              removed
+            )
           );
         }
         if (Object.keys(loadedSettings.aliasReplyLinks).length) {
           setAliasReplyLinks(current =>
-            mergeAliasReplyLinks(current, loadedSettings.aliasReplyLinks)
+            mergeAliasReplyLinks(
+              current,
+              loadedSettings.aliasReplyLinks,
+              {},
+              removed
+            )
           );
         }
         if (loadedSettings.uiTheme || loadedSettings.textSize) {
@@ -2459,9 +2630,11 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     }
   }, [
     dispatch,
+    removedAliasesOf,
     showLoadPublishedStateModal,
     user?.name,
     user?.address,
+    watchedAliasOwnerAddress,
   ]);
 
   const renderAuthenticationPrompt = useCallback(
@@ -2566,13 +2739,25 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     unreadCounts,
     user?.name,
   ]);
-  const onSelectSidebarItem = useCallback(
+  const leaveComposerRef = useRef<LeaveComposer | null>(null);
+  /** Does something that takes the composer under a conversation away: it asks first when files would be lost. */
+  const leavingComposer = useCallback((then: () => void) => {
+    const leave = leaveComposerRef.current;
+    if (!leave) return then();
+    leave(() => {
+      leaveComposerRef.current = null;
+      then();
+    });
+  }, []);
+  const selectSidebarItem = useCallback(
     (itemId: string) => {
       const closeSidebarIfTransient = () => {
         setRailOpen(false);
       };
       // Switching view drops an opener that is still waiting on peers.
       cancelPendingOpenRef.current();
+      // The composer comes back to the conversation it was opened from.
+      if (itemId !== "compose" && itemId !== PUBLISH_STATE_ITEM_ID) setOpenConversation(null);
 
       if (itemId !== "compose") {
         setComposePrefill(null);
@@ -2756,9 +2941,29 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       selectedAliasInboxName,
     ]
   );
+  // Another mailbox takes the composer's place: ask first when that loses text.
+  const onSelectSidebarItem = useCallback(
+    (itemId: string) => {
+      const closesComposer =
+        activeMailboxItem === "compose" &&
+        itemId !== "compose" &&
+        itemId !== ALIAS_COMPOSE_ITEM_ID &&
+        itemId !== PUBLISH_STATE_ITEM_ID;
+      if (!closesComposer) {
+        if (itemId === PUBLISH_STATE_ITEM_ID) selectSidebarItem(itemId);
+        else leavingComposer(() => selectSidebarItem(itemId));
+        return;
+      }
+      setRailOpen(false);
+      closeComposer(() => selectSidebarItem(itemId));
+    },
+    [activeMailboxItem, closeComposer, leavingComposer, selectSidebarItem]
+  );
 
   useEffect(() => {
-    hasReadPublishedStateRef.current = false;
+    mailStateOwnerRef.current = `${user?.name || ""}:${user?.address || ""}`;
+    publishedStateVersionRef.current = null;
+    publishedSettingsRef.current = null;
     // A load still running for the previous name applies nothing.
     stateLoadRunRef.current += 1;
     setIsLoadingQdnState(false);
@@ -2926,6 +3131,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     selectedAliasInboxName,
   ]);
 
+  // The composer's back arrow and Esc. After a send or Discard it closes
+  // through handleComposerClose, without a question.
+  const requestComposerClose = useCallback(
+    () => closeComposer(handleComposerClose),
+    [closeComposer, handleComposerClose]
+  );
+
   const isDesktopLayout = layoutMode === "desktop";
   const isReadingOpen = Boolean(isOpen && message);
   const isComposeView = activeMailboxItem === "compose";
@@ -2939,11 +3151,83 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     setCurrentThread(null);
   }, [activeMailboxItem, showGroupThreads]);
 
+  // ---- conversation view (Settings → Mail, beta): the combined Inbox as
+  // conversations per person. Every other mailbox, a single name's inbox and
+  // the search results stay as they are; the mail itself is the same.
+  const isConversationView =
+    conversationViewOn &&
+    hasAuthenticatedIdentity &&
+    isInboxViewActive &&
+    !selectedInboxInstanceName;
+  const [openConversation, setOpenConversation] =
+    useState<OpenConversation | null>(null);
+  const newestReceivedRef = useRef<{ user: string; id: string } | null>(null);
+  // How to leave the composer under the open conversation; `count` tells one from the next.
+  const [conversationComposer, setConversationComposer] = useState<{ leave: LeaveComposer; count: number } | null>(null);
+  const composerCountRef = useRef(0);
+  const [conversationBackCount, setConversationBackCount] = useState(0);
+  const asksAfterBackRef = useRef(false);
+  const onConversationComposer = useCallback((leave: LeaveComposer | null) => {
+    composerCountRef.current += 1;
+    leaveComposerRef.current = leave;
+    setConversationComposer(leave && { leave, count: composerCountRef.current });
+  }, []);
+  const conversationTokenRef = useRef(0);
+  const showConversation = useCallback(
+    (target: Pick<OpenConversation, "key" | "message" | "archived">) => {
+      conversationTokenRef.current += 1;
+      newestReceivedRef.current = null;
+      setOpenConversation({ token: conversationTokenRef.current, marked: new Set(), ...target });
+    },
+    []
+  );
+  const closeConversation = useCallback(() => setOpenConversation(null), []);
+  const [showConversationArchive, setShowConversationArchive] = useState(false);
+  const setNewestReceived = useCallback(
+    (row: { user: string; id: string } | null) => {
+      // Null is the feed going away: the last one is still needed when the
+      // setting is what took it away.
+      if (row) newestReceivedRef.current = row;
+    },
+    []
+  );
+  useEffect(() => {
+    setOpenConversation(null);
+    setShowConversationArchive(false);
+  }, [user?.address, user?.name]);
+  // The setting was changed with something open: stay on it in the other view.
+  const viewSettingRef = useRef({ on: conversationViewOn, address: user?.address });
+  useEffect(() => {
+    const before = viewSettingRef.current;
+    viewSettingRef.current = { on: conversationViewOn, address: user?.address };
+    if (before.on === conversationViewOn || before.address !== user?.address) return;
+    if (!isInboxViewActive || selectedInboxInstanceName) return;
+    if (conversationViewOn && isOpen && message?.id && message?.user) {
+      showConversation({ key: null, message: { user: message.user, id: message.id } });
+      setIsOpen(false);
+      setMessage(null);
+    } else if (!conversationViewOn && openConversation) {
+      setOpenConversation(null);
+      const newest = newestReceivedRef.current;
+      const row = newest && combinedInboxMessages.find(item => getMessageIdentifier(item) === newest.id);
+      if (row && !isOpen) void openMessage(row.user, newest.id, row);
+    }
+    // Only the setting itself; the rest is read as it is at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationViewOn, user?.address]);
+  const isConversationOpen = isConversationView && Boolean(openConversation);
+  // "Open full message" also opens archived mail, with the inbox still active.
+  const readerShowsArchived =
+    isArchivedViewActive ||
+    (isConversationView && isArchivedId(archived, message?.id));
+
   // ---- keyboard shortcuts (≥ 600 px, not touch-only; src/hooks/useKeyboardShortcuts.ts)
   // j/k move through the list the pane shows (the inbox search results or
   // the archived list) by opening the next/previous message in the reading
   // pane; the other lists live in their own components.
-  const shortcutList: any[] = isInboxViewActive
+  const shortcutList: any[] = isConversationView && !hasSearchQuery
+    ? [] // Its own list has the arrow keys.
+    : isInboxViewActive
     ? inboxSearchResults
     : isArchivedViewActive
     ? archivedMessages
@@ -2951,7 +3235,13 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const openMessageFromList = (item: any) => {
     const id = item?.id || item?.identifier;
     if (!id) return;
-    void openMessage(item?.user, id, item, undefined);
+    leavingComposer(() => void openMessage(item?.user, id, item, undefined));
+  };
+  // A mail to two of the user's names is one message in a conversation: all
+  // of it goes to the archive.
+  const copiesOf = (target: any): any[] => {
+    const copies = isConversationView ? combinedInboxMessages.filter((row: any) => isSameMail(row, target)) : [];
+    return copies.length ? copies : [target];
   };
   const openAdjacentMessage = (step: 1 | -1) => {
     if (!shortcutList.length) return;
@@ -2985,8 +3275,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       },
       archive: () => {
         if (!isReadingOpen || !(isInboxViewActive || isArchivedViewActive)) return false;
-        if (isArchivedViewActive) unarchiveMessages([message]);
-        else archiveMessages([message]);
+        if (readerShowsArchived) unarchiveMessages([message]);
+        else archiveMessages(copiesOf(message));
         closeOpenMessage();
       },
       markUnread: () => {
@@ -3008,8 +3298,10 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       },
       close: () => {
         if (shortcutsHelpOpen) setShortcutsHelpOpen(false);
-        else if (isComposeView) handleComposerClose();
+        else if (isComposeView) requestComposerClose();
         else if (isReadingOpen) closeOpenMessage();
+        else if (isConversationOpen && conversationComposer) conversationComposer.leave();
+        else if (isConversationOpen) closeConversation();
         else return false;
       },
       focusSearch: () => {
@@ -3200,18 +3492,48 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
     listSubtitle = selectedInboxInstanceName ? "Inbox" : asName(user?.name);
     listBody = hasAuthenticatedIdentity ? (
       <>
+        {isConversationView && (
+          <ConversationList
+            ownNames={ownedNameCandidates}
+            openConversation={openConversation}
+            onOpen={(conversation, archivedPart) => {
+              const show = () => {
+                closeOpenMessage();
+                const { publisher, copies } = conversation.latest;
+                showConversation({ key: conversation.key, message: { user: publisher, id: copies[0].id }, archived: archivedPart });
+              };
+              if (conversationComposer) conversationComposer.leave(show);
+              else show();
+            }}
+            showArchive={showConversationArchive}
+            onShowArchive={setShowConversationArchive}
+            filter={inboxSearchQuery}
+            status={
+              isLoading || isLoadingCombinedAliasInbox
+                ? "loading"
+                : inboxLoadError
+                  ? "error"
+                  : "ready"
+            }
+            errorMessage={inboxLoadError || undefined}
+            onRetry={() => void getMessages(true)}
+            emptyHint="Everyone you write with shows up here."
+            onCompose={() => onSelectSidebarItem("compose")}
+          />
+        )}
+        {(!isConversationView || hasSearchQuery) && (
         <GroupedMailboxList
           messages={inboxSearchResults}
           mailboxType="inbox"
           showSelectAll
-          openMessage={openMessage}
+          openMessage={isConversationView ? (...args) => leavingComposer(() => void openMessage(...args)) : openMessage}
           openedMessageId={message?.id || message?.identifier}
           onMarkAsRead={markMessagesAsRead}
           onMarkAsUnread={markMessagesAsUnread}
           onArchive={archiveMessages}
           onUndoArchive={unarchiveMessages}
-          onReply={openReplyComposerFromMessage}
-          onForward={openForwardComposerFromMessage}
+          onReply={isConversationView ? (...args) => leavingComposer(() => openReplyComposerFromMessage(...args)) : openReplyComposerFromMessage}
+          onForward={isConversationView ? payload => leavingComposer(() => openForwardComposerFromMessage(payload)) : openForwardComposerFromMessage}
           highlightTerms={inboxSearchStatus.terms}
           status={
             isLoading ||
@@ -3253,6 +3575,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             )
           }
         />
+        )}
       </>
     ) : (
       renderAuthenticationPrompt("Inbox")
@@ -3293,7 +3616,9 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       ? "Search archived mail"
       : isAliasesViewActive && activeAliasInboxName
         ? `Search ${activeAliasInboxName}`
-        : "Search mail";
+        : isConversationView
+          ? "Search people and mail"
+          : "Search mail";
 
   const listPane = (
     <>
@@ -3327,7 +3652,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
               terms={allMailStatus.terms}
               status={isLoadingAllMail && !allMailRows.length ? "loading" : "ready"}
               openedMessageId={message?.id || message?.identifier}
-              onOpen={openSearchResult}
+              onOpen={hit => leavingComposer(() => openSearchResult(hit))}
             />
           ) : (
             <React.Suspense fallback={<ListSkeleton />}>{listBody}</React.Suspense>
@@ -3347,12 +3672,12 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const readerCanArchive = isInboxViewActive || isArchivedViewActive || isAliasesViewActive;
   const readerCanMarkUnread = readerCanArchive;
   const readerArchive = (target: any) => {
-    if (isArchivedViewActive) unarchiveMessages([target]);
-    else archiveMessages([target]);
+    if (readerShowsArchived) unarchiveMessages([target]);
+    else archiveMessages(copiesOf(target));
     closeOpenMessage();
     dispatch(
       setNotification({
-        msg: isArchivedViewActive ? "Moved to inbox" : "Archived. Find it under Archived.",
+        msg: readerShowsArchived ? "Moved to inbox" : "Archived. Find it under Archived.",
         alertType: "success",
       })
     );
@@ -3409,7 +3734,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             alias={activeAliasInboxName}
             onClose={closeOpenMessage}
             onArchive={readerCanArchive ? readerArchive : undefined}
-            archived={isArchivedViewActive}
+            archived={readerShowsArchived}
             onMarkUnread={readerCanMarkUnread ? readerMarkUnread : undefined}
           />
           </React.Suspense>
@@ -3418,6 +3743,29 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
       </PaneScroll>
     </>
   ) : null;
+
+  const conversationPane =
+    isConversationView && openConversation ? (
+      <React.Suspense fallback={<ListSkeleton rows={4} />}>
+        <ConversationFeed
+          open={openConversation}
+          ownNames={ownedNameCandidates}
+          onePane={isOnePane}
+          hidden={isHidden}
+          onClose={closeConversation}
+          onMarkRead={markMessagesAsRead}
+          onMarkUnread={markMessagesAsUnread}
+          onArchive={archiveMessages}
+          onUnarchive={unarchiveMessages}
+          onForward={openForwardComposerFromMessage}
+          onOpenFull={(name, id, row) =>
+            void openMessage(name, id, row, undefined, isArchivedId(archived, id) ? { autoMarkRead: false } : undefined)
+          }
+          onNewestReceived={setNewestReceived}
+          onComposerChange={onConversationComposer}
+        />
+      </React.Suspense>
+    ) : null;
 
   // ---- thread reading pane (group threads open like a message) --------------
   const threadReadingPane =
@@ -3438,26 +3786,48 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
   const phoneSubPaneKey = !isOnePane
     ? null
     : isComposeView
-    ? "compose"
+    ? composerBackKey
     : isThreadReadingOpen
     ? "thread"
     : isReadingOpen
     ? "message"
     : isOpeningMessage
     ? "opening"
+    : isConversationOpen
+    ? conversationComposer
+      ? `conversation-compose:${conversationComposer.count}.${conversationBackCount}`
+      : "conversation"
+    : isConversationView && showConversationArchive && !hasSearchQuery
+    ? "conversation-archive"
     : isThreadsView && selectedGroup
     ? "thread-group"
     : activeAliasInboxName
     ? "alias-inbox"
     : null;
+  // Back has already left the composer's entry: a question is asked once there
+  // is an entry for it again (as in useComposerCloseGuard). Before
+  // usePhoneBackClose, so it can't run in the pass that asks for the new entry.
+  useEffect(() => {
+    if (!asksAfterBackRef.current || subPaneOf(location.state) !== phoneSubPaneKey) return;
+    asksAfterBackRef.current = false;
+    conversationComposer?.leave();
+  }, [conversationComposer, location, phoneSubPaneKey]);
   usePhoneBackClose({
     enabled: isOnePane,
     activeKey: phoneSubPaneKey,
     onBack: () => {
-      if (phoneSubPaneKey === "compose") handleComposerClose();
+      if (isComposeView) closeComposerOnBack(handleComposerClose);
       else if (phoneSubPaneKey === "thread") setCurrentThread(null);
       else if (phoneSubPaneKey === "message") closeOpenMessage();
       else if (phoneSubPaneKey === "opening") onOk(undefined);
+      else if (phoneSubPaneKey === "conversation") closeConversation();
+      else if (phoneSubPaneKey === "conversation-archive") setShowConversationArchive(false);
+      else if (phoneSubPaneKey?.startsWith("conversation-compose")) {
+        if (conversationComposer?.leave.asks()) {
+          asksAfterBackRef.current = true;
+          setConversationBackCount(count => count + 1);
+        } else conversationComposer?.leave();
+      }
       else if (phoneSubPaneKey === "thread-group") {
         setSelectedGroup(null);
         setCurrentThread(null);
@@ -3487,7 +3857,7 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         <PaneHeader
           title={composeTitle}
           subtitle={asName(composeRecipientAlias)}
-          onBack={handleComposerClose}
+          onBack={requestComposerClose}
           backLabel="Close composer"
         />
         <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
@@ -3512,6 +3882,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
             openedMessagesById={hashMapMailMessages}
             composePrefill={composePrefill}
             onRequestClose={handleComposerClose}
+            closeGuardRef={composerCloseGuardRef}
+            onMailSent={conversationViewOn ? recordSentInConversations : undefined}
           />
           </React.Suspense>
         </Box>
@@ -3658,8 +4030,8 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
         ) : null
       }
       list={listPane}
-      reading={threadReadingPane ?? readingPane}
-      readingOpen={isReadingOpen || isOpeningMessage || isThreadReadingOpen}
+      reading={threadReadingPane ?? readingPane ?? conversationPane}
+      readingOpen={isReadingOpen || isOpeningMessage || isThreadReadingOpen || isConversationOpen}
       wide={wide}
       wideKeepsChrome={wideKeepsChrome}
       paneWidthsAccount={typeof user?.address === "string" ? user.address : ""}
@@ -3668,6 +4040,20 @@ export const Mail = ({ isFromTo, isHidden = false }: MailProps) => {
           <LoadPublishedStateModal />
           <PublishStateConfirmModal />
           <ReplacePublishedStateModal />
+          {conversationViewOn && hasAuthenticatedIdentity && (
+            <React.Suspense fallback={null}>
+              <ConversationSync
+                address={user?.address || ""}
+                inboxRows={combinedInboxMessages}
+                archived={archived}
+                onArchive={archiveMessages}
+                onUnarchive={unarchiveMessages}
+                ownNames={ownedNameCandidates}
+                sentNames={allMailSentNames}
+                openedMessages={hashMapMailMessages}
+              />
+            </React.Suspense>
+          )}
           {shortcutsHelpOpen && (
             <React.Suspense fallback={null}>
               <ShortcutsHelpDialog

@@ -2,12 +2,13 @@
  * Settings: a full page (docs/DESIGN.md → Settings page), reached from the
  * navigation. Sections: Account, Appearance, Mail, Sync, About.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useLocation, useNavigate, type Location } from 'react-router-dom';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { UNSAFE_NavigationContext, useLocation, useNavigate, type Location } from 'react-router-dom';
 import {
   Avatar,
   Box,
   Button,
+  Chip,
   Divider,
   FormControlLabel,
   IconButton,
@@ -35,6 +36,7 @@ import {
   writeAutoApplyQdnState,
 } from '../../utils/qdnStatePreference';
 import { useShowGroupThreads, writeShowGroupThreads } from '../../utils/threadsPreference';
+import { useConversationView, writeConversationView } from '../../utils/conversationViewPreference';
 import packageJson from '../../../package.json';
 import { ChangelogDialog } from './ChangelogDialog';
 import { PUBLISH_STATE_TITLE, PublishStateMessage } from '../../components/common/PublishStateMessage';
@@ -42,8 +44,11 @@ import { FooterSettings } from './FooterSettings';
 import { InboxNamesSettings } from './InboxNamesSettings';
 import { SETTINGS_PATH } from './settingsPath';
 import { registerBackLayer } from '../../layout/backStack';
+import { OVERLAY_STATE_KEY } from '../../layout/OverlayBackClose';
 
 export { SETTINGS_PATH };
+/** Settings was closed with its arrow or a swipe: its own entry was replaced, so any it comes Back to is left over. */
+let leftWithArrow = false;
 export const APP_VERSION: string = packageJson.version;
 const SOURCE_URL = 'https://github.com/Qortal/q-mail';
 /**
@@ -146,6 +151,7 @@ export function SettingsPage() {
   const identityKey = user?.address || user?.name || '';
   const [autoApplyQdnState, setAutoApplyQdnState] = useState(() => readAutoApplyQdnState(identityKey));
   const showGroupThreads = useShowGroupThreads(user?.address);
+  const conversationView = useConversationView(user?.address);
 
   useEffect(() => {
     setAutoApplyQdnState(readAutoApplyQdnState(identityKey));
@@ -188,11 +194,21 @@ export function SettingsPage() {
   };
 
   const goBack = () => {
+    leftWithArrow = true;
     const background = (location.state as { backgroundLocation?: Location } | null)?.backgroundLocation;
     // Replace the Settings entry rather than push mail on top of it, so
     // hardware Back afterwards does not bring Settings back (pitfall 8).
-    navigate(background ?? '/', { replace: true });
+    // With its state, or the open pane would take this for Back and close;
+    // without the menu that Settings was opened from.
+    const state = background?.state ? { ...background.state, [OVERLAY_STATE_KEY]: undefined } : undefined;
+    navigate(background ?? '/', { replace: true, state });
   };
+  // A dialog closed with its own button left a second Settings entry, which
+  // goBack didn't replace: Back must not open Settings again from there.
+  const { navigator } = useContext(UNSAFE_NavigationContext);
+  useLayoutEffect(() => {
+    if (leftWithArrow && (navigator as { action?: string }).action === 'POP') goBackRef.current();
+  }, [navigator]);
   // A swipe back leaves Settings as its Back arrow does (SwipeBack).
   const goBackRef = useRef(goBack);
   useEffect(() => {
@@ -283,7 +299,7 @@ export function SettingsPage() {
           <FormControlLabel
             sx={{ m: 0, justifyContent: 'space-between', minHeight: 44 }}
             labelPlacement="start"
-            label="Authenticate on startup"
+            label="Sign in on startup"
             control={
               <Switch
                 checked={state.settings.authOnStartup}
@@ -309,6 +325,30 @@ export function SettingsPage() {
                 checked={showGroupThreads}
                 onChange={(event) => writeShowGroupThreads(user?.address, event.target.checked)}
                 slotProps={{ input: { 'aria-label': 'Show group threads' } }}
+              />
+            }
+          />
+          <FormControlLabel
+            sx={{ m: 0, justifyContent: 'space-between', minHeight: 44, gap: 2 }}
+            labelPlacement="start"
+            disabled={!user?.address}
+            label={
+              <Box sx={{ minWidth: 0 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                  <Typography sx={{ fontWeight: 500 }}>Conversation view</Typography>
+                  <Chip label="Beta" size="small" variant="outlined" color="primary" sx={{ height: 24, fontSize: '0.875rem' }} />
+                </Box>
+                <Typography variant="body2" color="text.secondary">
+                  Your inbox as chats: one conversation per person or group, with each subject as a topic. Your mail stays
+                  the same, and you can switch back at any time.
+                </Typography>
+              </Box>
+            }
+            control={
+              <Switch
+                checked={conversationView}
+                onChange={(event) => writeConversationView(user?.address, event.target.checked)}
+                slotProps={{ input: { 'aria-label': 'Conversation view (beta)' } }}
               />
             }
           />

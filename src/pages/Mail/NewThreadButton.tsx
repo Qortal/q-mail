@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Button, Menu, MenuItem } from "@mui/material";
 import AddCommentOutlinedIcon from "@mui/icons-material/AddCommentOutlined";
+import { OverlayBackClose } from "../../layout/OverlayBackClose";
+import { useLayoutMode } from "../../layout/useLayoutMode";
 import type { GroupOption } from "./threadData";
 
 /** "New thread": straight into the composer with one group, a group picker with several. */
@@ -15,6 +17,7 @@ export function NewThreadButton({
   variant?: "contained" | "outlined";
   fullWidth?: boolean;
 }) {
+  const isPhone = useLayoutMode() === "phone";
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   if (!onRequestComposeThread || !groups.length) return null;
   const pick = (group: GroupOption) => {
@@ -33,6 +36,7 @@ export function NewThreadButton({
       >
         New thread
       </Button>
+      <OverlayBackClose open={Boolean(anchorEl)} onClose={() => setAnchorEl(null)} enabled={isPhone} />
       <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={() => setAnchorEl(null)}>
         {groups.map((group) => (
           <MenuItem key={String(group.id)} onClick={() => pick(group)} sx={{ minHeight: 44 }}>
