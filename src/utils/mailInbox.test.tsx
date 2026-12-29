@@ -10,6 +10,7 @@ import { useFetchMail } from '../hooks/useFetchMail'
 import { resetSearchCache, searchResources } from './qdnSearch'
 import { fetchThreadPage, resetThreadDataCache } from '../pages/Mail/threadData'
 import {
+  fetchInboxMessagesForOwnedName,
   fetchRecentInboxMessagesForOwnedName,
   fetchRecentInboxMessagesForSavedAlias,
   getOwnedNameInboxQueries,
@@ -170,13 +171,19 @@ describe('new-mail poll', () => {
     mockFetchRoute(new RegExp(`query=qortal_qmail_alice_${SUFFIX}_mail_`), [
       inboxRow('a', 'bob', 5),
       { identifier: `qortal_qmail_alice_${SUFFIX}_mail_legacy`, name: 'bob', created: 4 },
+      // somebody else's name that starts the same
+      { identifier: `qortal_qmail_alice_x_${SUFFIX}_mail_other`, name: 'bob', created: 3 },
     ])
     mockFetchRoute(/query=qortal_qmail_alice_mail_/, [
       { identifier: '_mail_qortal_qmail_alice_mail_b', name: 'eve', created: 3 },
       { identifier: '_mail_qortal_qmail_alicex_mail_c', name: 'eve', created: 2 },
     ])
     const rows = await fetchRecentInboxMessagesForOwnedName('alice', ADDRESS)
-    expect(rows.map((r) => r.id)).toEqual([`_mail_qortal_qmail_alice_${SUFFIX}_mail_a`, '_mail_qortal_qmail_alice_mail_b'])
+    expect(rows.map((r) => r.id)).toEqual([
+      `_mail_qortal_qmail_alice_${SUFFIX}_mail_a`,
+      `qortal_qmail_alice_${SUFFIX}_mail_legacy`,
+      '_mail_qortal_qmail_alice_mail_b',
+    ])
     expect(fetchedUrls(SEARCH)).toHaveLength(2)
     expect(fetchedUrls(SEARCH)[0]).toContain('limit=20')
 
@@ -198,6 +205,16 @@ describe('new-mail poll', () => {
       expect(await api!.checkNewMessages('alice', ADDRESS)).toBe(1)
     })
     expect(store.getState().mail.mailMessages.map((m: any) => m.id).sort()).toEqual([id('late'), id('new')])
+  })
+
+  it("shows an order mail from Q-Shop (no leading _mail_) in another name's inbox, on load, by the poll and as its first mail", async () => {
+    const order = { identifier: `qortal_qmail_shop_${SUFFIX}_mail_order1`, name: 'buyer', created: 7 }
+    mockFetchRoute(new RegExp(`query=qortal_qmail_shop_${SUFFIX}_mail_`), [order])
+    mockFetchRoute(new RegExp(`query=_${SUFFIX}_mail_`), [order])
+    mockFetchRoute(SEARCH, [])
+    expect((await fetchInboxMessagesForOwnedName('shop', ADDRESS)).map((r) => r.id)).toEqual([order.identifier])
+    expect((await fetchRecentInboxMessagesForOwnedName('shop', ADDRESS)).map((r) => r.id)).toEqual([order.identifier])
+    expect(await ownedNamesWithRecentMail(['shop', 'news'], ADDRESS)).toEqual(['shop'])
   })
 
   it('finds the names that got their first mail with one search', async () => {

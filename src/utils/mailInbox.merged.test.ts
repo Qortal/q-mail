@@ -89,7 +89,7 @@ describe('ownedNamesWithAddressMail', () => {
       { name: 'y', identifier: `_mail_qortal_qmail_simon james_${SUFFIX}_mail_2` },
       // a name longer than 20 characters is truncated in the identifier
       { name: 'z', identifier: `_mail_qortal_qmail_Custom Node on Qorta_${SUFFIX}_mail_3` },
-      // legacy form (no leading _mail_): not counted for owned names, as before
+      // no leading _mail_: Q-Shop's order mail, and mail from before 2024
       { name: 'w', identifier: `qortal_qmail_POS+_${SUFFIX}_mail_4` },
       // another account's suffix in the middle of an identifier
       { name: 'v', identifier: `_mail_qortal_qmail_Bob_${SUFFIX}_mail_x_OTHER1_mail_5` },
@@ -97,7 +97,7 @@ describe('ownedNamesWithAddressMail', () => {
     const names = ['Simon James', 'Custom Node on Qortal GO | GUIDE', 'POS+', 'Bob', 'Nobody']
     const { found, settled } = await ownedNamesWithAddressMail(names, ADDRESS)
     expect(settled).toBe(true)
-    expect([...found].sort()).toEqual(['bob', 'custom node on qortal go | guide', 'simon james'])
+    expect([...found].sort()).toEqual(['bob', 'custom node on qortal go | guide', 'pos+', 'simon james'])
     expect(searches()).toHaveLength(1)
     expect(paramsOf(searches()[0]).get('query')).toBe(`_${SUFFIX}_mail_`)
   })

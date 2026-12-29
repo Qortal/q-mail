@@ -246,7 +246,6 @@ export const getOwnedNameInboxQueries = (
   if (!normalizedName || !normalizedAddress) return [];
   const addressSuffix = normalizedAddress.slice(-6);
   if (!addressSuffix) return [];
-  const normalizedAddressSuffix = `_${addressSuffix}_mail_`.toLowerCase();
   const byAddressQuery = `qortal_qmail_${normalizedName.slice(
     0,
     20
@@ -255,12 +254,14 @@ export const getOwnedNameInboxQueries = (
   return [
     {
       query: byAddressQuery,
+      // Also without the leading `_mail_`: Q-Shop's order mail and mail from
+      // before 2024 have none, and the active name's inbox shows them too.
       matches: (identifier: string) => {
         const normalizedIdentifier = identifier.toLowerCase();
+        const expected = byAddressQuery.toLowerCase();
         return (
-          normalizedIdentifier.startsWith(
-            `_mail_${byAddressQuery}`.toLowerCase()
-          ) && normalizedIdentifier.includes(normalizedAddressSuffix)
+          normalizedIdentifier.startsWith(`_mail_${expected}`) ||
+          normalizedIdentifier.startsWith(expected)
         );
       },
     },
@@ -457,11 +458,11 @@ export const ownedNamesWithSentMail = async (names: string[]): Promise<Set<strin
 
 /**
  * Which owned names have mail addressed to them in the by-address form
- * (`_mail_qortal_qmail_<name.slice(0,20)>_<address.slice(-6)>_mail_…`), from
- * one paged search for the address suffix instead of one per name. Same
- * identifier test as the first query of getOwnedNameInboxQueries. `settled`
- * is false when a page failed or the cap was reached: the caller then probes
- * each name as before. Lowercased names.
+ * (`_mail_qortal_qmail_<name.slice(0,20)>_<address.slice(-6)>_mail_…`, or
+ * without the leading `_mail_`), from one paged search for the address suffix
+ * instead of one per name. Same identifier test as the first query of
+ * getOwnedNameInboxQueries. `settled` is false when a page failed or the cap
+ * was reached: the caller then probes each name as before. Lowercased names.
  */
 export const ownedNamesWithAddressMail = async (
   names: string[],
