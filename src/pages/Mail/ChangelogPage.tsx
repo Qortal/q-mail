@@ -9,6 +9,14 @@ type ChangelogEntry = {
 
 const changelogEntries: ChangelogEntry[] = [
   {
+    version: "v4.1.1",
+    date: "December 29, 2026",
+    highlights: [
+      "Order mail from Q-Shop now shows in the inbox of every name you own. Before, it only showed for the active mailbox: a shop under another of your names never saw its order mail, and switching mailbox hid what the first name had received. Mail that was hidden comes back by itself.",
+      "The same goes for mail sent with Q-Mail before 2024, which was hidden in the same way.",
+    ],
+  },
+  {
     version: "v4.1.0",
     date: "December 26, 2026",
     highlights: [
