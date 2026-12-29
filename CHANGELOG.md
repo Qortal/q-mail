@@ -2,6 +2,11 @@
 
 Newest first. The in-app copy lives in `src/pages/Mail/ChangelogPage.tsx` (Settings → About → What's new).
 
+## 4.1.1 - December 29, 2026
+
+- Order mail from Q-Shop now shows in the inbox of every name you own. Before, it only showed for the active mailbox: a shop under another of your names never saw its order mail, and switching mailbox hid what the first name had received. Mail that was hidden comes back by itself.
+- The same goes for mail sent with Q-Mail before 2024, which was hidden in the same way.
+
 ## 4.1.0 - December 26, 2026
 
 - Conversation view (beta, off by default): turn it on in Settings → Mail to read your inbox like a messenger, with one conversation per person or group, big avatars, and subjects as topics you can filter by, pin to the front and archive. Slide the row of topics with the mouse or a finger. You write in a slim bar at the bottom: formatting opens with Aa, and a longer message can take the whole screen. Your mail itself doesn't change: what you send from it is normal Q-Mail, and turning it off brings the usual inbox back.
